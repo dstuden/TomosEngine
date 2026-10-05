@@ -73,7 +73,7 @@ namespace Tomos
         m_window = std::make_unique<TWindow>( winProps );
         m_window->setEventCallback( [ this ]( TEvent& p_event ) { onEvent( p_event ); } );
 
-        const TWindowMode mode = TWindow::windowModeFromString( static_cast<const std::string&>( cfg.m_windowMode ) );
+        const TWindowMode mode = TWindow::windowModeFromString( cfg.m_windowMode );
         if ( mode != TWindowMode::Windowed )
         {
             m_window->setWindowMode( mode );

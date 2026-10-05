@@ -374,11 +374,31 @@ public:
     }
 };
 
-int main() {
+int main(int argc, char** argv) {
+    std::string configPath;
+    bool fullscreen = false;
+
+    Tomos::TCliArgs args;
+    args.addOption("--config", &configPath, "Path to tomos.json");
+    args.addFlag("--fullscreen", &fullscreen, "Start borderless fullscreen");
+
+    if (!args.parse(argc, argv) || args.helpRequested()) {
+        std::cout << args.helpText(argv[0] ? argv[0] : "game");
+        return args.helpRequested() ? 0 : 1;
+    }
+    if (!configPath.empty())
+        Tomos::TPath::setConfigPath(configPath);
+
     MyApp app;
+    // Apply other CLI overrides (e.g. fullscreen) after the app exists if needed.
     app.run();
 }
 ```
+
+`TCliArgs` is a small register-then-parse helper (`util/cli/TCliArgs`). Bind outputs
+to locals, parse in `main` before constructing `TApplication`, then apply results
+via existing hooks such as `TPath::setConfigPath`. `--help` / `-h` are built in.
+Unknown args and missing values fail parse; check `error()` for the message.
 
 Stage runtime data with `tomos_deploy_runtime(MyGame ASSETS …)` so `assets/`,
 `shaders/`, and `resources/` sit next to the binary. `TApplication` calls

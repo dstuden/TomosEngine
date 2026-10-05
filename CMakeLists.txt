@@ -25,6 +25,8 @@ add_library(Tomos STATIC
 	src/Tomos/util/time/TTime.cc
 	src/Tomos/util/path/TPath.hh
 	src/Tomos/util/path/TPath.cc
+	src/Tomos/util/cli/TCliArgs.hh
+	src/Tomos/util/cli/TCliArgs.cc
 	src/Tomos/util/random/TRandom.hh
 	src/Tomos/util/random/TRandom.cc
 	# Memory (arenas / frame allocator / level store)

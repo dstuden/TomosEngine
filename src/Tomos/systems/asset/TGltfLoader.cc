@@ -107,8 +107,7 @@ namespace Tomos
             if ( p_ai->HasTextureCoords( 0 ) )
             {
                 mesh.m_uvs.resize( p_ai->mNumVertices );
-                for ( unsigned i = 0; i < p_ai->mNumVertices; ++i )
-                    mesh.m_uvs[ i ] = { p_ai->mTextureCoords[ 0 ][ i ].x, p_ai->mTextureCoords[ 0 ][ i ].y };
+                for ( unsigned i = 0; i < p_ai->mNumVertices; ++i ) mesh.m_uvs[ i ] = { p_ai->mTextureCoords[ 0 ][ i ].x, p_ai->mTextureCoords[ 0 ][ i ].y };
             }
 
             if ( p_ai->HasNormals() )
@@ -126,7 +125,7 @@ namespace Tomos
                     const glm::vec3 t{ p_ai->mTangents[ i ].x, p_ai->mTangents[ i ].y, p_ai->mTangents[ i ].z };
                     const glm::vec3 b{ p_ai->mBitangents[ i ].x, p_ai->mBitangents[ i ].y, p_ai->mBitangents[ i ].z };
                     const glm::vec3 n{ p_ai->mNormals[ i ].x, p_ai->mNormals[ i ].y, p_ai->mNormals[ i ].z };
-                    const float     w = ( glm::dot( glm::cross( n, t ), b ) >= 0.0f ) ? 1.0f : -1.0f;
+                    const float     w    = ( glm::dot( glm::cross( n, t ), b ) >= 0.0f ) ? 1.0f : -1.0f;
                     mesh.m_tangents[ i ] = { t.x, t.y, t.z, w };
                 }
             }
@@ -144,7 +143,7 @@ namespace Tomos
                 }
                 else
                 {
-                    mesh.m_skinned = true;
+                    mesh.m_skinned                 = true;
                     const unsigned          vCount = p_ai->mNumVertices;
                     std::vector<glm::uvec4> joints( vCount, glm::uvec4( 0 ) );
                     std::vector<glm::vec4>  weights( vCount, glm::vec4( 0.0f ) );
@@ -187,7 +186,7 @@ namespace Tomos
 
             if ( p_ai->HasFaces() )
             {
-                const bool use16     = ( p_ai->mNumVertices <= 65535 );
+                const bool use16    = ( p_ai->mNumVertices <= 65535 );
                 mesh.m_is16BitIndex = use16;
 
                 if ( use16 )
@@ -362,7 +361,7 @@ namespace Tomos
 
         std::unique_ptr<TVkMesh> uploadMesh( const TCpuMeshData& p_cpu, TVkGpu& p_gpu )
         {
-            auto mesh = std::make_unique<TVkMesh>();
+            auto mesh            = std::make_unique<TVkMesh>();
             mesh->m_aabb         = p_cpu.m_aabb;
             mesh->m_drawCount    = p_cpu.m_drawCount;
             mesh->m_is16BitIndex = p_cpu.m_is16BitIndex;
@@ -527,8 +526,7 @@ namespace Tomos
 
     TLoadResult TGltfLoader::uploadGpu( TCpuGltfPackage&& p_package, TVkGpu& p_gpu, TLevelStore& p_store )
     {
-        if ( !p_package.m_ok )
-            throw std::runtime_error( "[TGltfLoader] Failed to load '" + p_package.m_sourcePath + "': " + p_package.m_error );
+        if ( !p_package.m_ok ) throw std::runtime_error( "[TGltfLoader] Failed to load '" + p_package.m_sourcePath + "': " + p_package.m_error );
 
         auto asset          = std::make_unique<TGpuAsset>();
         asset->m_name       = p_package.m_name;
@@ -586,7 +584,7 @@ namespace Tomos
 
         if ( p_package.m_nodes.empty() ) return { nullptr, std::move( asset ) };
 
-        std::vector<TSceneNode*>                 nodes;
+        std::vector<TSceneNode*> nodes;
         nodes.reserve( p_package.m_nodes.size() );
         std::unordered_map<std::string, TSceneNode*> byName;
 
@@ -604,8 +602,7 @@ namespace Tomos
         for ( size_t i = 0; i < p_package.m_nodes.size(); ++i )
         {
             const TCpuNodeData& nd = p_package.m_nodes[ i ];
-            if ( nd.m_parent >= 0 && static_cast<size_t>( nd.m_parent ) < nodes.size() )
-                nodes[ static_cast<size_t>( nd.m_parent ) ]->addChild( nodes[ i ] );
+            if ( nd.m_parent >= 0 && static_cast<size_t>( nd.m_parent ) < nodes.size() ) nodes[ static_cast<size_t>( nd.m_parent ) ]->addChild( nodes[ i ] );
         }
 
         const std::string& stem = asset->m_name;
@@ -649,8 +646,5 @@ namespace Tomos
         return { nodes.front(), std::move( asset ) };
     }
 
-    TLoadResult TGltfLoader::load( const std::string& p_path, TVkGpu& p_gpu, TLevelStore& p_store )
-    {
-        return uploadGpu( decodeCpu( p_path ), p_gpu, p_store );
-    }
+    TLoadResult TGltfLoader::load( const std::string& p_path, TVkGpu& p_gpu, TLevelStore& p_store ) { return uploadGpu( decodeCpu( p_path ), p_gpu, p_store ); }
 }  // namespace Tomos

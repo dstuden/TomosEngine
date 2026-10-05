@@ -53,45 +53,45 @@ namespace Tomos
 
     struct TCpuMeshData
     {
-        std::vector<glm::vec3>  m_positions;
-        std::vector<glm::vec2>  m_uvs;
-        std::vector<glm::vec3>  m_normals;
-        std::vector<glm::vec4>  m_tangents;
-        std::vector<glm::uvec4> m_joints;
-        std::vector<glm::vec4>  m_weights;
-        std::vector<uint16_t>   m_indices16;
-        std::vector<uint32_t>   m_indices32;
-        bool                    m_is16BitIndex = true;
-        uint32_t                m_drawCount    = 0;
-        TAABB                   m_aabb{};
-        bool                    m_skinned = false;
-        uint32_t                m_materialIndex = 0;
+        std::vector<glm::vec3>   m_positions;
+        std::vector<glm::vec2>   m_uvs;
+        std::vector<glm::vec3>   m_normals;
+        std::vector<glm::vec4>   m_tangents;
+        std::vector<glm::uvec4>  m_joints;
+        std::vector<glm::vec4>   m_weights;
+        std::vector<uint16_t>    m_indices16;
+        std::vector<uint32_t>    m_indices32;
+        bool                     m_is16BitIndex = true;
+        uint32_t                 m_drawCount    = 0;
+        TAABB                    m_aabb{};
+        bool                     m_skinned       = false;
+        uint32_t                 m_materialIndex = 0;
         std::vector<std::string> m_boneNames;
         std::vector<glm::mat4>   m_inverseBindMatrices;
     };
 
     struct TCpuNodeData
     {
-        std::string          m_name;
-        int32_t              m_parent = -1;
-        glm::vec3            m_translation{ 0.0f };
-        glm::quat            m_rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
-        glm::vec3            m_scale{ 1.0f };
+        std::string           m_name;
+        int32_t               m_parent = -1;
+        glm::vec3             m_translation{ 0.0f };
+        glm::quat             m_rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3             m_scale{ 1.0f };
         std::vector<uint32_t> m_meshIndices;
     };
 
     struct TCpuGltfPackage
     {
-        std::string                      m_name;
-        std::string                      m_sourcePath;
-        std::string                      m_id;
-        bool                             m_ok = false;
-        std::string                      m_error;
-        std::vector<TCpuMeshData>        m_meshes;
-        std::vector<TCpuTextureData>     m_textures;
-        std::vector<TCpuMaterialData>    m_materials;
-        std::vector<TCpuNodeData>        m_nodes;
-        std::vector<TAnimationClip>      m_clips;
+        std::string                   m_name;
+        std::string                   m_sourcePath;
+        std::string                   m_id;
+        bool                          m_ok = false;
+        std::string                   m_error;
+        std::vector<TCpuMeshData>     m_meshes;
+        std::vector<TCpuTextureData>  m_textures;
+        std::vector<TCpuMaterialData> m_materials;
+        std::vector<TCpuNodeData>     m_nodes;
+        std::vector<TAnimationClip>   m_clips;
     };
 
     class TGltfLoader
