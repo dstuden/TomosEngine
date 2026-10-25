@@ -22,10 +22,12 @@
 
 namespace Tomos
 {
-    TSceneEditorLayer::TSceneEditorLayer( TScene& p_scene, std::string p_scenePath ) : TUiLayer( std::make_unique<TImGuiBackend>(), "SceneEditor" )
+    TSceneEditorLayer::TSceneEditorLayer( TScene& /*p_scene*/, std::string p_scenePath ) : TUiLayer( std::make_unique<TImGuiBackend>(), "SceneEditor" )
     {
-        m_ctx.m_scene     = &p_scene;
-        m_ctx.m_bag       = &p_scene.resources();
+        // Resolve from sceneManager — switchPoint replaces the shared_ptr.
+        TScene& scene     = TApplication::get().sceneManager().scene();
+        m_ctx.m_scene     = &scene;
+        m_ctx.m_bag       = &scene.resources();
         m_ctx.m_scenePath = std::move( p_scenePath );
         m_ctx.m_playing   = true;
         m_ctx.syncSimulationFlag();
@@ -51,7 +53,8 @@ namespace Tomos
         if ( m_registeredTex != nullptr )
         {
             TImGuiBackend::unregisterTexture( m_registeredTex );
-            m_registeredTex      = nullptr;
+            m_registeredTex  = nullptr;
+            m_registeredView = VK_NULL_HANDLE;
             m_ctx.m_sceneTexture = 0;
             m_texGeneration      = 0;
         }
@@ -72,38 +75,38 @@ namespace Tomos
     {
         if ( m_ctx.m_scene == nullptr || m_ctx.m_bag == nullptr )
         {
-            m_ctx.m_status = "Save failed: no scene";
+            m_ctx.setStatus( "Save failed: no scene" );
             return;
         }
         auto& app = TApplication::get();
         if ( TSceneSerializer::saveToFile( *m_ctx.m_scene, app.assetSystem(), m_ctx.m_scenePath ) )
-            m_ctx.m_status = "Saved " + m_ctx.m_scenePath;
+            m_ctx.setStatus( "Saved " + m_ctx.m_scenePath );
         else
-            m_ctx.m_status = "Save failed: " + m_ctx.m_scenePath;
+            m_ctx.setStatus( "Save failed: " + m_ctx.m_scenePath );
     }
 
     void TSceneEditorLayer::loadScene()
     {
         if ( m_ctx.m_scene == nullptr )
         {
-            m_ctx.m_status = "Load failed: no scene";
+            m_ctx.setStatus( "Load failed: no scene" );
             return;
         }
         auto& app = TApplication::get();
         auto* gpu = app.gpu();
         if ( gpu == nullptr )
         {
-            m_ctx.m_status = "Load failed: no GPU";
+            m_ctx.setStatus( "Load failed: no GPU" );
             return;
         }
         m_ctx.clearSelection();
         if ( TSceneSerializer::loadFromFile( *m_ctx.m_scene, app.assetSystem(), *gpu, app.assetLoadQueue(), m_ctx.m_scenePath ) )
         {
-            m_ctx.m_status = "Loaded " + m_ctx.m_scenePath;
+            m_ctx.setStatus( "Loaded " + m_ctx.m_scenePath );
             if ( m_ctx.m_afterLoad ) m_ctx.m_afterLoad();
         }
         else
-            m_ctx.m_status = "Load failed: " + m_ctx.m_scenePath;
+            m_ctx.setStatus( "Load failed: " + m_ctx.m_scenePath );
     }
 
     void TSceneEditorLayer::drawMenuBar()
@@ -142,10 +145,10 @@ namespace Tomos
             ImGui::SameLine();
             ImGui::TextDisabled( m_ctx.m_playing ? "Simulating" : "Paused" );
 
-            if ( !m_ctx.m_status.empty() )
+            if ( !m_ctx.status().empty() )
             {
                 ImGui::Separator();
-                ImGui::TextDisabled( "%s", m_ctx.m_status.c_str() );
+                ImGui::TextDisabled( "%s", m_ctx.status().c_str() );
             }
             ImGui::EndMainMenuBar();
         }
@@ -258,21 +261,24 @@ namespace Tomos
         const VkSampler   samp = gpu->sceneColorSampler();
         if ( view == VK_NULL_HANDLE || samp == VK_NULL_HANDLE ) return;
 
-        // Rebind whenever the GPU image was recreated (generation), not only on size change.
-        if ( m_registeredTex != nullptr && m_texWidth == ext.width && m_texHeight == ext.height && m_texGeneration == gen )
+        // Per-FIF sceneColor: rebind when the sampled view changes (last completed slot),
+        // or when the image was recreated (generation / size).
+        if ( m_registeredTex != nullptr && m_registeredView == view && m_texWidth == ext.width && m_texHeight == ext.height && m_texGeneration == gen )
         {
             m_ctx.m_sceneTexture = reinterpret_cast<ImTextureID>( m_registeredTex );
             return;
         }
 
-        // New view is already idle (created in the previous startFrame flush).
+        // New view is already idle (created in the previous startFrame flush / prior FIF slot).
         if ( m_registeredTex != nullptr )
         {
             TImGuiBackend::unregisterTexture( m_registeredTex );
-            m_registeredTex = nullptr;
+            m_registeredTex  = nullptr;
+            m_registeredView = VK_NULL_HANDLE;
         }
 
         m_registeredTex      = TImGuiBackend::registerTexture( samp, view );
+        m_registeredView     = view;
         m_texWidth           = ext.width;
         m_texHeight          = ext.height;
         m_texGeneration      = gen;
@@ -281,9 +287,21 @@ namespace Tomos
         gpu->updateOffscreenDestination();
     }
 
+    void TSceneEditorLayer::syncSceneFromManager()
+    {
+        TScene& scene = TApplication::get().sceneManager().scene();
+        if ( m_ctx.m_scene != &scene )
+        {
+            m_ctx.clearSelection();
+            m_ctx.m_scene = &scene;
+        }
+        m_ctx.m_bag = &scene.resources();
+    }
+
     void TSceneEditorLayer::onUi( float p_dt )
     {
         TImGuiBackend::assertWithinUiFrame();
+        syncSceneFromManager();
         m_ctx.syncSimulationFlag();
 
         drawMenuBar();

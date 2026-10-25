@@ -45,7 +45,8 @@ namespace Tomos
             root->m_parent = nullptr;
         }
 
-        // Iterative subtree walk.
+        // Preorder collect, then reverse → post-order (leaves first) so children's
+        // m_parent never observe a destroyed parent slot mid-walk.
         std::vector<TSceneNode*> order;
         std::vector<TSceneNode*> stack{ root };
         while ( !stack.empty() )
@@ -56,6 +57,7 @@ namespace Tomos
             for ( TSceneNode* child : n->m_children )
                 if ( child != nullptr ) stack.push_back( child );
         }
+        std::reverse( order.begin(), order.end() );
 
         for ( TSceneNode* n : order )
         {

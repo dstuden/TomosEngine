@@ -95,90 +95,84 @@ namespace Tomos
             ImGui::EndDragDropSource();
         }
 
+        bool instantiateAssetUnder( TSceneEditorContext& p_ctx, TSceneNode& p_parent, TGpuAsset& p_asset )
+        {
+            if ( p_ctx.m_scene == nullptr )
+            {
+                p_ctx.setStatus( "No scene for prefab instantiate" );
+                return false;
+            }
+            const auto  gen  = TApplication::get().assetSystem().generation();
+            TSceneNode* root = p_asset.instantiate( p_ctx.m_scene->store(), &p_parent, gen );
+            if ( root == nullptr )
+            {
+                p_ctx.setStatus( "Prefab has no nodes: " + p_asset.m_name );
+                return false;
+            }
+            p_ctx.setStatus( "Instantiated prefab " + p_asset.m_name );
+            p_ctx.select( root->m_id );
+            return true;
+        }
+
         bool applyMeshPath( TSceneEditorContext& p_ctx, TSceneNode& p_node, const std::string& p_path )
         {
             auto& app = TApplication::get();
-            if ( app.gpu() == nullptr ) return false;
+            if ( app.gpu() == nullptr || p_ctx.m_scene == nullptr ) return false;
 
             TGpuAsset* asset = app.assetSystem().findByPath( p_path );
             if ( asset == nullptr ) asset = app.assetSystem().maybeGetAsset( p_path );
 
-            const std::string stem = std::filesystem::path( p_path ).stem().string();
-            TMeshAssetRef     ref{ stem, 0, 0 };
+            if ( asset != nullptr ) return instantiateAssetUnder( p_ctx, p_node, *asset );
 
-            if ( asset != nullptr && !asset->m_meshes.empty() )
-            {
-                ref.m_assetName            = asset->m_name;
-                const TVkMesh*     mesh    = asset->mesh( 0 );
-                const TVkMaterial* mat     = asset->m_materials.empty() ? nullptr : asset->material( 0 );
-                const auto         gen     = app.assetSystem().generation();
-                if ( auto* existing = p_node.findComponent<TMeshComponent>() )
-                {
-                    existing->m_ref             = ref;
-                    existing->m_boundGeneration = gen;
-                    existing->m_mesh            = mesh;
-                    existing->m_material        = mat;
-                }
-                else
-                {
-                    p_node.addComponent( std::make_unique<TMeshComponent>( ref, mesh, mat, gen ) );
-                }
-                p_ctx.m_status = "Assigned mesh from " + asset->m_name;
-                return true;
-            }
+            const std::string      stem     = std::filesystem::path( p_path ).stem().string();
+            const TAssetLoadHandle handle   = app.assetLoadQueue().requestLoad( p_path, stem );
+            const uint64_t         parentId = p_node.m_id;
+            const TLevelStore*     store    = &p_ctx.m_scene->store();
 
-            // Async: bind ref now (null mesh); rebind when upload finishes.
-            const TAssetLoadHandle handle = app.assetLoadQueue().requestLoad( p_path, stem );
-            if ( auto* existing = p_node.findComponent<TMeshComponent>() )
-            {
-                existing->m_ref             = ref;
-                existing->m_boundGeneration = 0;
-                existing->m_mesh            = nullptr;
-                existing->m_material        = nullptr;
-            }
-            else
-            {
-                p_node.addComponent( std::make_unique<TMeshComponent>( ref, nullptr, nullptr, 0 ) );
-            }
-
-            app.assetLoadQueue().onComplete( handle,
-                                             [ status = &p_ctx.m_status, path = p_path, handle ]( TAssetLoadStatus p_st )
-                                             {
-                                                 if ( p_st == TAssetLoadStatus::Ready )
-                                                     *status = "Loaded mesh: " + path;
-                                                 else
-                                                     *status = "Load failed: " + path;
-                                                 ( void ) handle;
-                                             } );
-            p_ctx.m_status = "Loading mesh: " + p_path;
+            app.assetLoadQueue().onComplete(
+                    handle,
+                    [ status = p_ctx.statusWeak(), path = p_path, parentId, handle, store ]( TAssetLoadStatus p_st )
+                    {
+                        auto locked = status.lock();
+                        if ( p_st != TAssetLoadStatus::Ready )
+                        {
+                            if ( locked ) locked->m_text = "Load failed: " + path;
+                            return;
+                        }
+                        auto&   app   = TApplication::get();
+                        TScene& scene = app.sceneManager().scene();
+                        // Scene switch invalidates the drop target's store (same guard takeRoot had).
+                        if ( &scene.store() != store )
+                        {
+                            if ( locked ) locked->m_text = "Scene changed; loaded " + path;
+                            return;
+                        }
+                        TSceneNode* parent = scene.findById( parentId );
+                        if ( parent == nullptr )
+                        {
+                            if ( locked ) locked->m_text = "Parent gone; loaded " + path;
+                            return;
+                        }
+                        if ( app.assetLoadQueue().instantiate( handle, scene, parent ) == nullptr )
+                        {
+                            if ( locked ) locked->m_text = "Instantiate failed: " + path;
+                            return;
+                        }
+                        if ( locked ) locked->m_text = "Instantiated prefab: " + path;
+                    } );
+            p_ctx.setStatus( "Loading prefab: " + p_path );
             return true;
         }
 
         bool applyGpuAsset( TSceneEditorContext& p_ctx, TSceneNode& p_node, const std::string& p_name )
         {
             TGpuAsset* asset = TApplication::get().assetSystem().maybeGetAsset( p_name );
-            if ( asset == nullptr || asset->m_meshes.empty() )
+            if ( asset == nullptr )
             {
-                p_ctx.m_status = "GPU asset missing/empty: " + p_name;
+                p_ctx.setStatus( "GPU asset missing: " + p_name );
                 return false;
             }
-            const TVkMesh*     mesh = asset->mesh( 0 );
-            const TVkMaterial* mat  = asset->m_materials.empty() ? nullptr : asset->material( 0 );
-            TMeshAssetRef      ref{ asset->m_name, 0, 0 };
-            const auto         gen = TApplication::get().assetSystem().generation();
-            if ( auto* existing = p_node.findComponent<TMeshComponent>() )
-            {
-                existing->m_ref             = ref;
-                existing->m_boundGeneration = gen;
-                existing->m_mesh            = mesh;
-                existing->m_material        = mat;
-            }
-            else
-            {
-                p_node.addComponent( std::make_unique<TMeshComponent>( ref, mesh, mat, gen ) );
-            }
-            p_ctx.m_status = "Assigned mesh from " + p_name;
-            return true;
+            return instantiateAssetUnder( p_ctx, p_node, *asset );
         }
 
         bool applyAudio( TSceneEditorContext& p_ctx, TSceneNode& p_node, const std::string& p_path )
@@ -190,7 +184,7 @@ namespace Tomos
                 existing->m_clip = clip;
             else
                 p_node.addComponent( std::make_unique<TAudioComponent>( clip ) );
-            p_ctx.m_status = "Assigned audio " + p_path;
+            p_ctx.setStatus( "Assigned audio " + p_path );
             return true;
         }
 
@@ -200,37 +194,34 @@ namespace Tomos
             if ( p_ctx.m_bag == nullptr || gpu == nullptr ) return false;
 
             TBagAnimatedTextureRef opts{ p_path };
-            TVkImage*              image = p_ctx.m_bag->resolveTexture( *gpu, p_path, opts );
 
-            if ( auto* spr = p_node.findComponent<TSpriteComponent>() )
-            {
-                spr->m_texture    = image;
-                spr->m_textureRef = TBagTextureRef{ p_path };
-                spr->m_animRef    = opts;
-                p_ctx.m_status    = "Assigned texture to sprite";
-                return true;
-            }
-            if ( auto* part = p_node.findComponent<TParticleEmitterComponent>() )
-            {
-                part->m_texture = image;
-                part->m_animRef = opts;
-                p_ctx.m_status  = "Assigned texture to particles";
-                return true;
-            }
             if ( auto* mesh = p_node.findComponent<TMeshComponent>() )
             {
                 mesh->m_baseTextureOverride = opts;
                 mesh->rebindOverrides( *p_ctx.m_bag, *gpu );
-                p_ctx.m_status = "Assigned base texture override to mesh";
+                p_ctx.setStatus( "Assigned base texture override to mesh" );
+                return true;
+            }
+            if ( auto* spr = p_node.findComponent<TSpriteComponent>() )
+            {
+                spr->m_animRef = opts;
+                p_ctx.m_bag->bindTexture( *gpu, spr->m_texture, spr->m_animRef );
+                p_ctx.setStatus( "Assigned texture to sprite" );
+                return true;
+            }
+            if ( auto* part = p_node.findComponent<TParticleEmitterComponent>() )
+            {
+                part->m_animRef = opts;
+                p_ctx.m_bag->bindTexture( *gpu, part->m_texture, part->m_animRef );
+                p_ctx.setStatus( "Assigned texture to particles" );
                 return true;
             }
 
-            auto spr          = std::make_unique<TSpriteComponent>();
-            spr->m_texture    = image;
-            spr->m_textureRef = TBagTextureRef{ p_path };
-            spr->m_animRef    = opts;
+            auto spr       = std::make_unique<TSpriteComponent>();
+            spr->m_animRef = opts;
+            p_ctx.m_bag->bindTexture( *gpu, spr->m_texture, spr->m_animRef );
             p_node.addComponent( std::move( spr ) );
-            p_ctx.m_status = "Added sprite with texture";
+            p_ctx.setStatus( "Added sprite with texture" );
             return true;
         }
 

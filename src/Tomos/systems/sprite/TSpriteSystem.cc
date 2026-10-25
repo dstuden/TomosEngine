@@ -2,7 +2,9 @@
 
 #include <algorithm>
 
+#include "Tomos/core/scene/TScene.hh"
 #include "Tomos/core/scene/TSceneNode.hh"
+#include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/util/logger/TLogger.hh"
 #include "Tomos/util/math/TFrustum.hh"
@@ -19,7 +21,36 @@ namespace Tomos
 
     void TSpriteSystem::componentDestroyed( TSceneNode& /*p_node*/, TComponent& p_component )
     {
-        m_sprites.erase( &dynamic_cast<TSpriteComponent&>( p_component ) );
+        auto& sc = dynamic_cast<TSpriteComponent&>( p_component );
+
+        if ( m_scene != nullptr && m_gpu != nullptr && sc.m_texture != nullptr )
+        {
+            m_scene->resources().releaseTexture( *m_gpu, sc.m_texture );
+            sc.m_texture = nullptr;
+        }
+
+        m_sprites.erase( &sc );
+    }
+
+    void TSpriteSystem::syncBagGeneration() const
+    {
+        if ( m_scene == nullptr ) return;
+
+        const TResourceGeneration bagGen = m_scene->resources().generation();
+        if ( m_bagGen == 0 )
+        {
+            m_bagGen = bagGen;
+            return;
+        }
+        if ( bagGen == m_bagGen ) return;
+
+        // Bag clear retires images — drop borrows so populate cannot UAF.
+        for ( const auto& [ sc, node ] : m_sprites )
+        {
+            ( void ) node;
+            sc->m_texture = nullptr;
+        }
+        m_bagGen = bagGen;
     }
 
     void TSpriteSystem::populate( TFrameState& p_state ) const
@@ -29,6 +60,7 @@ namespace Tomos
         p_state.m_sprites.clear();
         p_state.m_spriteBatches.clear();
 
+        syncBagGeneration();
         if ( m_sprites.empty() ) return;
 
         struct TEntry

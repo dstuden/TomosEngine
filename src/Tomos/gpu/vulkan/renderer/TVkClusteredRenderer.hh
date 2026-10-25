@@ -1,12 +1,14 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <unordered_map>
 #include <vulkan/vulkan.h>
 
 #include "Tomos/gpu/vulkan/TMeshTechnique.hh"
 #include "Tomos/gpu/vulkan/TVkBuffer.hh"
+#include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/gpu/vulkan/TVkImage.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/gpu/vulkan/post/TPostStack.hh"
@@ -36,12 +38,19 @@ namespace Tomos
 
         [[nodiscard]] TPostStack& postStack() { return m_post; }
 
-        [[nodiscard]] VkExtent2D  renderExtent() const { return m_renderExtent; }
-        [[nodiscard]] VkImageView sceneColorView() const { return m_sceneColor.valid() ? m_sceneColor.view() : VK_NULL_HANDLE; }
-        [[nodiscard]] VkSampler   sceneColorSampler() const { return m_sceneColor.valid() ? m_sceneColor.sampler() : VK_NULL_HANDLE; }
-        [[nodiscard]] bool        sceneColorReady() const { return m_sceneColor.valid(); }
-        [[nodiscard]] uint32_t    sceneColorGeneration() const { return m_sceneColorGeneration; }
-        [[nodiscard]] TVkImage&   sceneColor() { return m_sceneColor; }
+        void forgetTexture( const TVkImage* p_image );
+
+        [[nodiscard]] VkExtent2D renderExtent() const { return m_renderExtent; }
+
+        // Last completed FIF slot — safe while the next frame writes.
+        [[nodiscard]] VkImageView sceneColorView() const;
+        [[nodiscard]] VkSampler   sceneColorSampler() const;
+        [[nodiscard]] TVkImage&       sceneColor( uint32_t p_frameIndex );
+        [[nodiscard]] const TVkImage& sceneColor( uint32_t p_frameIndex ) const;
+        [[nodiscard]] TVkImage&       sceneColor() { return sceneColor( m_gpu.currentFrameIndex() ); }
+        [[nodiscard]] const TVkImage& sceneColor() const { return sceneColor( m_gpu.currentFrameIndex() ); }
+        [[nodiscard]] bool      sceneColorReady() const { return m_sceneColor[ 0 ].valid(); }
+        [[nodiscard]] uint32_t  sceneColorGeneration() const { return m_sceneColorGeneration; }
 
 #if TOMOS_DEBUG
         [[nodiscard]] const std::array<float, g_kGpuPassCount>& gpuPassMs() const { return m_gpuTimestamps.lastPassMs(); }
@@ -56,6 +65,13 @@ namespace Tomos
             TVkBuffer       m_counter;
             TVkBuffer       m_emitterBuf;
             TVkBuffer       m_particleSimUBO;
+            TVkBuffer       m_particleBuf;
+            TVkBuffer       m_freeListBuf;
+            TVkBuffer       m_drawIndexBuf;
+            TVkBuffer       m_particleCounters;
+            TVkBuffer       m_texBucketBuf;
+            TVkBuffer       m_compactDrawIndexBuf;
+            TVkBuffer       m_texDrawCmdBuf;
             VkDescriptorSet m_sceneSet        = VK_NULL_HANDLE;
             VkDescriptorSet m_cullSet         = VK_NULL_HANDLE;
             VkDescriptorSet m_spriteSet       = VK_NULL_HANDLE;
@@ -77,41 +93,51 @@ namespace Tomos
         void                       initPostStack();
         [[nodiscard]] TPostContext makePostContext();
 
-        void recordShadowPasses( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame );
+        void recordShadowPasses( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
         void recordClusterCull( VkCommandBuffer p_cmd, const TFrameResources& p_frame );
-        void recordForwardPass( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame );
+        void recordForwardPass( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
         void recordSprites( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame, bool p_blend );
-        void recordParticleSim( VkCommandBuffer p_cmd, const TFrameResources& p_frame, uint32_t p_emitterCount );
-        void recordParticlePass( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame );
+        void recordParticleSim( VkCommandBuffer p_cmd, uint32_t p_frameIndex, TFrameResources& p_frame, uint32_t p_emitterCount );
+        void recordParticlePass( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
         void recordPost( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state );
 
         VkDescriptorSet spriteTextureSet( const TVkImage* p_texture );
 
         [[nodiscard]] static TImgFormat imgFormatFromVk( VkFormat p_format );
 
+        // View+sampler — not TVkImage*, so heap address reuse after bag reload cannot hit a stale set.
+        struct TSpriteTexKey
+        {
+            VkImageView m_view    = VK_NULL_HANDLE;
+            VkSampler   m_sampler = VK_NULL_HANDLE;
+
+            bool operator==( const TSpriteTexKey& p_o ) const noexcept { return m_view == p_o.m_view && m_sampler == p_o.m_sampler; }
+        };
+        struct TSpriteTexKeyHash
+        {
+            size_t operator()( const TSpriteTexKey& p_k ) const noexcept
+            {
+                const auto h0 = std::hash<uintptr_t>{}( reinterpret_cast<uintptr_t>( p_k.m_view ) );
+                const auto h1 = std::hash<uintptr_t>{}( reinterpret_cast<uintptr_t>( p_k.m_sampler ) );
+                return h0 ^ ( h1 << 1 );
+            }
+        };
+
         TVkGpu& m_gpu;
 
         VkExtent2D m_renderExtent{};
 
-        TVkImage m_depth;
-        TVkImage m_hdrA;
-        TVkImage m_hdrB;
-        TVkImage m_sceneColor;
-        uint32_t m_sceneColorGeneration = 0;
+        // Per FIF slot — single copies tore full-screen vertical streaks under overlap.
+        std::array<TVkImage, g_kFramesInFlight> m_depth{};
+        std::array<TVkImage, g_kFramesInFlight> m_hdrA{};
+        std::array<TVkImage, g_kFramesInFlight> m_hdrB{};
+        std::array<TVkImage, g_kFramesInFlight> m_sceneColor{};
+        uint32_t                                m_sceneColorGeneration = 0;
 
-        TVkImage                                  m_shadowMaps;
-        std::array<VkImageView, g_kMaxShadowMaps> m_shadowLayerViews{};
+        std::array<TVkImage, g_kFramesInFlight>                                m_shadowMaps{};
+        std::array<std::array<VkImageView, g_kMaxShadowMaps>, g_kFramesInFlight> m_shadowLayerViews{};
 
-        TVkBuffer m_particleBuf;
-        TVkBuffer m_freeListBuf;
-        TVkBuffer m_drawIndexBuf;
-        TVkBuffer m_particleCounters;
-        // Alive particles regrouped per texture slot so each slot draws only its own.
-        TVkBuffer m_texBucketBuf;
-        TVkBuffer m_compactDrawIndexBuf;
-        TVkBuffer m_texDrawCmdBuf;
-        bool      m_particlesInitialized = false;
-        uint32_t  m_particleFrameCounter = 0;
+        uint32_t m_particleFrameCounter = 0;
 
         VkDescriptorSetLayout m_sceneLayout        = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_cullLayout         = VK_NULL_HANDLE;
@@ -136,8 +162,8 @@ namespace Tomos
         VkPipeline                                                                          m_particleSimPipeline  = VK_NULL_HANDLE;
         VkPipeline                                                                          m_particlePipeline     = VK_NULL_HANDLE;
 
-        std::vector<TFrameResources>                         m_frames;
-        std::unordered_map<const TVkImage*, VkDescriptorSet> m_spriteTexSets;
+        std::vector<TFrameResources>                                   m_frames;
+        std::unordered_map<TSpriteTexKey, VkDescriptorSet, TSpriteTexKeyHash> m_spriteTexSets;
 
         TPostStack m_post;
 

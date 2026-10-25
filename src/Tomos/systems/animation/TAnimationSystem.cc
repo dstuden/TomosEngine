@@ -2,16 +2,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <glm/gtc/quaternion.hpp>
+#include <limits>
 #include <string>
 #include <unordered_map>
 
 #include "Tomos/core/scene/TSceneNode.hh"
+#include "Tomos/systems/asset/TAssetSystem.hh"
 
 namespace Tomos
 {
     namespace
     {
+        constexpr uint32_t g_kInvalidPoseSlot = std::numeric_limits<uint32_t>::max();
+
         // Lower-bound index of the key at or before p_time; returns [i0, i1, t].
         struct TSampleKeys
         {
@@ -71,12 +76,15 @@ namespace Tomos
             }
         }
 
-        void sampleClip( const TAnimationClip& p_clip, float p_time, std::unordered_map<std::string, TAnimationSystem::TJointPose>& p_out )
+        void sampleClipIndexed( const TAnimationClip& p_clip, float p_time, const std::vector<uint32_t>& p_channelSlots,
+                                std::vector<TAnimationSystem::TJointPose>& p_out )
         {
-            for ( const TAnimationChannel& ch : p_clip.m_channels )
+            const size_t n = std::min( p_clip.m_channels.size(), p_channelSlots.size() );
+            for ( size_t i = 0; i < n; ++i )
             {
-                if ( ch.m_targetName.empty() ) continue;
-                sampleChannel( ch, p_time, p_out[ ch.m_targetName ] );
+                const uint32_t slot = p_channelSlots[ i ];
+                if ( slot == g_kInvalidPoseSlot || slot >= p_out.size() ) continue;
+                sampleChannel( p_clip.m_channels[ i ], p_time, p_out[ slot ] );
             }
         }
 
@@ -98,14 +106,26 @@ namespace Tomos
             }
         }
 
-        void bindClipJoints( TSceneNode& p_root, const TAnimationClip* p_clip, std::unordered_map<std::string, TSceneNode*>& p_cache )
+        void bindClipChannels( TSceneNode& p_root, const TAnimationClip* p_clip, std::unordered_map<std::string, uint32_t>& p_nameToSlot,
+                               std::vector<TSceneNode*>& p_jointNodes, std::vector<uint32_t>& p_channelSlots )
         {
+            p_channelSlots.clear();
             if ( p_clip == nullptr ) return;
-            for ( const TAnimationChannel& ch : p_clip->m_channels )
+
+            p_channelSlots.resize( p_clip->m_channels.size(), g_kInvalidPoseSlot );
+            for ( size_t i = 0; i < p_clip->m_channels.size(); ++i )
             {
-                if ( ch.m_targetName.empty() ) continue;
-                if ( p_cache.count( ch.m_targetName ) ) continue;
-                p_cache.emplace( ch.m_targetName, p_root.findByName( ch.m_targetName ) );
+                const std::string& name = p_clip->m_channels[ i ].m_targetName;
+                if ( name.empty() ) continue;
+
+                auto it = p_nameToSlot.find( name );
+                if ( it == p_nameToSlot.end() )
+                {
+                    const auto slot = static_cast<uint32_t>( p_jointNodes.size() );
+                    p_jointNodes.push_back( p_root.findByName( name ) );
+                    it = p_nameToSlot.emplace( name, slot ).first;
+                }
+                p_channelSlots[ i ] = it->second;
             }
         }
 
@@ -118,74 +138,61 @@ namespace Tomos
                  p_ac.m_fadeFromClip == p_ac.m_jointsBoundFadeClip )
                 return;
 
-            p_ac.m_jointCache.clear();
-            bindClipJoints( p_root, p_ac.m_clip, p_ac.m_jointCache );
-            bindClipJoints( p_root, p_ac.m_fadeFromClip, p_ac.m_jointCache );
+            p_ac.m_jointNodes.clear();
+            p_ac.m_toChannelSlots.clear();
+            p_ac.m_fromChannelSlots.clear();
+
+            std::unordered_map<std::string, uint32_t> nameToSlot;
+            if ( p_ac.m_clip != nullptr ) nameToSlot.reserve( p_ac.m_clip->m_channels.size() );
+
+            bindClipChannels( p_root, p_ac.m_clip, nameToSlot, p_ac.m_jointNodes, p_ac.m_toChannelSlots );
+            bindClipChannels( p_root, p_ac.m_fadeFromClip, nameToSlot, p_ac.m_jointNodes, p_ac.m_fromChannelSlots );
+
             p_ac.m_jointsBoundClip     = p_ac.m_clip;
             p_ac.m_jointsBoundFadeClip = p_ac.m_fadeFromClip;
             p_ac.m_jointCacheTopology  = topology;
         }
 
-        void writePose( std::unordered_map<std::string, TSceneNode*>& p_cache,
-                        const std::unordered_map<std::string, TAnimationSystem::TJointPose>& p_from,
-                        const std::unordered_map<std::string, TAnimationSystem::TJointPose>& p_to, float p_weight )
+        void writePoseIndexed( const std::vector<TSceneNode*>& p_joints, const TAnimationSystem::TJointPose* p_from,
+                               const std::vector<TAnimationSystem::TJointPose>& p_to, float p_weight )
         {
-            const float w = std::clamp( p_weight, 0.0f, 1.0f );
+            const float  w = std::clamp( p_weight, 0.0f, 1.0f );
+            const size_t n = p_joints.size();
 
-            auto writeJoint = [ & ]( const std::string& p_name, const TAnimationSystem::TJointPose* p_a, const TAnimationSystem::TJointPose* p_b )
+            for ( size_t i = 0; i < n; ++i )
             {
-                const auto it = p_cache.find( p_name );
-                if ( it == p_cache.end() || it->second == nullptr ) return;
-                TSceneNode& joint = *it->second;
+                TSceneNode* joint = p_joints[ i ];
+                if ( joint == nullptr ) continue;
 
-                const bool hasT = ( p_a && p_a->m_hasT ) || ( p_b && p_b->m_hasT );
-                const bool hasR = ( p_a && p_a->m_hasR ) || ( p_b && p_b->m_hasR );
-                const bool hasS = ( p_a && p_a->m_hasS ) || ( p_b && p_b->m_hasS );
+                const TAnimationSystem::TJointPose* a = ( p_from != nullptr ) ? &p_from[ i ] : nullptr;
+                const TAnimationSystem::TJointPose& b = p_to[ i ];
+
+                const bool hasT = ( a && a->m_hasT ) || b.m_hasT;
+                const bool hasR = ( a && a->m_hasR ) || b.m_hasR;
+                const bool hasS = ( a && a->m_hasS ) || b.m_hasS;
+                if ( !hasT && !hasR && !hasS ) continue;
 
                 if ( hasT )
                 {
-                    const glm::vec3 ta = ( p_a && p_a->m_hasT ) ? p_a->m_t : ( ( p_b && p_b->m_hasT ) ? p_b->m_t : joint.m_transform.translation() );
-                    const glm::vec3 tb = ( p_b && p_b->m_hasT ) ? p_b->m_t : ta;
-                    joint.m_transform.setTranslation( ( w <= 0.0f ) ? ta : ( w >= 1.0f ) ? tb : glm::mix( ta, tb, w ) );
+                    const glm::vec3 ta = ( a && a->m_hasT ) ? a->m_t : ( b.m_hasT ? b.m_t : joint->m_transform.translation() );
+                    const glm::vec3 tb = b.m_hasT ? b.m_t : ta;
+                    joint->m_transform.setTranslation( ( w <= 0.0f ) ? ta : ( w >= 1.0f ) ? tb : glm::mix( ta, tb, w ) );
                 }
                 if ( hasR )
                 {
-                    const glm::quat ra = ( p_a && p_a->m_hasR ) ? p_a->m_r : ( ( p_b && p_b->m_hasR ) ? p_b->m_r : joint.m_transform.rotation() );
-                    const glm::quat rb = ( p_b && p_b->m_hasR ) ? p_b->m_r : ra;
-                    joint.m_transform.setRotation( ( w <= 0.0f ) ? ra : ( w >= 1.0f ) ? rb : glm::normalize( glm::slerp( ra, rb, w ) ) );
+                    const glm::quat ra = ( a && a->m_hasR ) ? a->m_r : ( b.m_hasR ? b.m_r : joint->m_transform.rotation() );
+                    const glm::quat rb = b.m_hasR ? b.m_r : ra;
+                    joint->m_transform.setRotation( ( w <= 0.0f ) ? ra : ( w >= 1.0f ) ? rb : glm::normalize( glm::slerp( ra, rb, w ) ) );
                 }
                 if ( hasS )
                 {
-                    const glm::vec3 sa = ( p_a && p_a->m_hasS ) ? p_a->m_s : ( ( p_b && p_b->m_hasS ) ? p_b->m_s : joint.m_transform.scale() );
-                    const glm::vec3 sb = ( p_b && p_b->m_hasS ) ? p_b->m_s : sa;
-                    joint.m_transform.setScale( ( w <= 0.0f ) ? sa : ( w >= 1.0f ) ? sb : glm::mix( sa, sb, w ) );
+                    const glm::vec3 sa = ( a && a->m_hasS ) ? a->m_s : ( b.m_hasS ? b.m_s : joint->m_transform.scale() );
+                    const glm::vec3 sb = b.m_hasS ? b.m_s : sa;
+                    joint->m_transform.setScale( ( w <= 0.0f ) ? sa : ( w >= 1.0f ) ? sb : glm::mix( sa, sb, w ) );
                 }
-            };
-
-            if ( w >= 1.0f || p_from.empty() )
-            {
-                for ( const auto& [ name, pose ] : p_to ) writeJoint( name, nullptr, &pose );
-                return;
-            }
-            if ( w <= 0.0f )
-            {
-                for ( const auto& [ name, pose ] : p_from ) writeJoint( name, &pose, nullptr );
-                return;
-            }
-
-            std::unordered_map<std::string, char> seen;
-            for ( const auto& [ name, poseA ] : p_from )
-            {
-                const auto itB = p_to.find( name );
-                writeJoint( name, &poseA, itB != p_to.end() ? &itB->second : nullptr );
-                seen[ name ] = 1;
-            }
-            for ( const auto& [ name, poseB ] : p_to )
-            {
-                if ( seen.count( name ) ) continue;
-                writeJoint( name, nullptr, &poseB );
             }
         }
+
     }  // namespace
 
     void TAnimationSystem::componentCreated( TSceneNode& p_node, TComponent& p_component )
@@ -205,14 +212,18 @@ namespace Tomos
     {
         for ( auto& [ ac, node ] : m_animators )
         {
-            if ( !ac->m_playing || ac->m_clip == nullptr ) continue;
+            // Hot path: rebind/null clip borrows when assets were replaced or cleared.
+            if ( m_assets != nullptr ) ( void ) ac->rebind( *m_assets );
 
+            // Evaluate even when stopped so bool/request transitions can start playback.
             if ( ac->m_stateMachine.m_enabled )
             {
                 const TAnimState* next = nullptr;
                 float             fade = 0.25f;
                 if ( ac->m_stateMachine.evaluate( next, fade ) && next != nullptr ) ac->applyState( *next, fade, true );
             }
+
+            if ( !ac->m_playing || ac->m_clip == nullptr ) continue;
 
             if ( ac->m_clip->m_channels.empty() && ( ac->m_fadeFromClip == nullptr || ac->m_fadeFromClip->m_channels.empty() ) ) continue;
 
@@ -236,11 +247,18 @@ namespace Tomos
 
             ensureJointCache( *ac, *node );
 
-            m_fromPose.clear();
-            m_toPose.clear();
-            if ( ac->m_fadeFromClip != nullptr ) sampleClip( *ac->m_fadeFromClip, ac->m_fadeFromTime, m_fromPose );
-            sampleClip( *ac->m_clip, ac->m_time, m_toPose );
-            writePose( ac->m_jointCache, m_fromPose, m_toPose, ac->m_fadeFromClip != nullptr ? ac->m_blendWeight : 1.0f );
+            const size_t slotCount = ac->m_jointNodes.size();
+            m_toPose.assign( slotCount, {} );
+            sampleClipIndexed( *ac->m_clip, ac->m_time, ac->m_toChannelSlots, m_toPose );
+
+            if ( ac->m_fadeFromClip != nullptr )
+            {
+                m_fromPose.assign( slotCount, {} );
+                sampleClipIndexed( *ac->m_fadeFromClip, ac->m_fadeFromTime, ac->m_fromChannelSlots, m_fromPose );
+                writePoseIndexed( ac->m_jointNodes, m_fromPose.data(), m_toPose, ac->m_blendWeight );
+            }
+            else
+                writePoseIndexed( ac->m_jointNodes, nullptr, m_toPose, 1.0f );
         }
     }
 }  // namespace Tomos

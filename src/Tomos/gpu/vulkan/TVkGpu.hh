@@ -3,9 +3,11 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Tomos/gpu/vulkan/TRenderDestination.hh"
@@ -39,14 +41,27 @@ namespace Tomos
         TVkBuffer m_sceneUBO;
     };
 
-    // One in-flight transfer submission. Staging buffers stay alive until the
-    // slot's fence signals, so batches never block the render thread.
+    // One in-flight transfer submission. A fixed bump-allocated staging ring
+    // handles the common path; oversized/overflowing copies use one-shot staging
+    // in m_overflow until the slot's fence signals.
     struct TVkUploadSlot
     {
         VkCommandBuffer        m_cmd      = VK_NULL_HANDLE;
         VkFence                m_fence    = VK_NULL_HANDLE;
+        VkSemaphore            m_signal   = VK_NULL_HANDLE;  // upload → render dependency
         bool                   m_inFlight = false;
-        std::vector<TVkBuffer> m_staging;
+        bool                   m_semSignaled = false;  // binary sem signaled, not yet waited
+        TVkBuffer              m_ring;
+        size_t                 m_bump = 0;
+        std::vector<TVkBuffer> m_overflow;  // one-shot staging kept until fence
+    };
+
+    // GPU objects kept alive until the tagged frame's fence signals (or flushRetire).
+    struct TVkRetireSlot
+    {
+        std::vector<TVkBuffer>    m_buffers;
+        std::vector<TVkImage>     m_images;
+        std::vector<VkDescriptorSet> m_sets;
     };
 
     class TVkGpu
@@ -77,7 +92,16 @@ namespace Tomos
         void render();
         void endFrame();
 
-        void waitIdle() const { vkDeviceWaitIdle( m_device ); }
+        // Waits for the device, then destroys everything in the retire ring.
+        void waitIdle();
+
+        // Defer destruction until the relevant frame fence signals (see startFrame).
+        void retire( TVkBuffer&& p_buffer );
+        void retire( TVkImage&& p_image );
+        void retire( VkDescriptorSet p_set );
+
+        // Destroy all retired objects now (device must be idle).
+        void flushRetire();
 
         [[nodiscard]] VkDevice          device() const { return m_device; }
         [[nodiscard]] VkPhysicalDevice  physDevice() const { return m_physDevice; }
@@ -127,6 +151,13 @@ namespace Tomos
 
         [[nodiscard]] TVkFrameData& currentFrame() { return m_frames[ m_frameIndex ]; }
         [[nodiscard]] TVkFrameData& frameData( uint32_t p_index ) { return m_frames[ p_index ]; }
+        [[nodiscard]] uint32_t currentFrameIndex() const { return m_frameIndex; }
+        // Last submitted FIF slot — safe to sample while the next frame records/writes.
+        [[nodiscard]] uint32_t lastCompletedFrameIndex() const
+        {
+            return ( m_frameIndex + g_kFramesInFlight - 1 ) % g_kFramesInFlight;
+        }
+        [[nodiscard]] uint64_t frameNumber() const { return m_frameNumber; }
         [[nodiscard]] VkImage       currentSwapImage() const { return m_swapImages[ m_imageIndex ]; }
         [[nodiscard]] VkImageView   currentSwapView() const { return m_swapViews[ m_imageIndex ]; }
 
@@ -137,12 +168,13 @@ namespace Tomos
 
         void immediateSubmit( const auto& p_fn ) const { VkUtil::immediateSubmit( m_device, m_uploadPool, m_graphicsQueue, p_fn ); }
 
-        // Record many copies into one submit; staging lives until the slot's fence
-        // signals. Nested uploadBuffer/uploadImage while a batch is open queue into it.
-        // endUploadBatch() submits without waiting — same-queue submission order
-        // keeps the transfers visible to the frame's draws.
+        // Record many copies into one submit. Nested uploadBuffer/uploadImage/
+        // updateImage while a batch is open queue into it. endUploadBatch() is a
+        // no-op submit when nothing was recorded; otherwise inserts a TRANSFER→
+        // consume barrier for buffer copies and submits without waiting.
         void beginUploadBatch();
         void endUploadBatch();
+        [[nodiscard]] bool uploadBatchOpen() const { return m_batchOpen; }
 
         void uploadBuffer( TVkBuffer& p_dst, const void* p_data, size_t p_size );
         void uploadImage( TVkImage& p_dst, const void* p_pixels, uint32_t p_width, uint32_t p_height );
@@ -156,6 +188,10 @@ namespace Tomos
         [[nodiscard]] const TVkImage& missingTexture() const { return m_missingTexture; }
 
         [[nodiscard]] TVkClusteredRenderer* renderer() const { return m_renderer.get(); }
+
+        // Vulkan validation ERROR count since last reset (process-wide; for --verify).
+        [[nodiscard]] static uint64_t validationErrorCount();
+        static void                   resetValidationErrorCount();
 
     private:
         void               createInstance();
@@ -173,10 +209,16 @@ namespace Tomos
         void               uploadFrameState( TVkFrameData& p_frame );
         void               createUploadRing();
         void               destroyUploadRing();
-        // Blocks only when the slot is still in flight; also releases its staging.
+        // Blocks only when the slot is still in flight; resets bump / overflow.
         void waitUploadSlot( TVkUploadSlot& p_slot );
-        // Non-blocking: frees staging for slots whose fence already signalled.
+        // Non-blocking: drops overflow rings for slots whose fence already signalled.
         void reclaimUploadSlots();
+        // Copy host bytes into staging for the open batch. Fits into the bump
+        // ring when possible; otherwise a one-shot buffer in m_overflow (ring
+        // size is never permanently grown). Returns (VkBuffer, offset).
+        [[nodiscard]] std::pair<VkBuffer, VkDeviceSize> writeStaging( const void* p_data, size_t p_size );
+        void               drainRetireSlot( uint32_t p_index );
+        [[nodiscard]] uint32_t retireSlotIndex() const;
         [[nodiscard]] bool framebufferSizeDrifted() const;
         [[nodiscard]] VkExtent2D resolveSwapchainExtent( const VkSurfaceCapabilitiesKHR& p_caps ) const;
         [[nodiscard]] VkPresentModeKHR choosePresentMode( const std::vector<VkPresentModeKHR>& p_modes ) const;
@@ -210,15 +252,19 @@ namespace Tomos
         std::function<void( uint32_t )> m_swapchainRebuildHook;
 
         std::array<TVkFrameData, g_kFramesInFlight> m_frames{};
-        uint32_t                                    m_frameIndex = 0;
-        uint32_t                                    m_imageIndex = 0;
-        bool                                        m_frameOpen  = false;
+        uint32_t                                    m_frameIndex  = 0;
+        uint32_t                                    m_imageIndex  = 0;
+        uint64_t                                    m_frameNumber = 0;
+        bool                                        m_frameOpen   = false;
 
         VkCommandPool                                m_uploadPool = VK_NULL_HANDLE;
         std::array<TVkUploadSlot, g_kFramesInFlight> m_uploadSlots{};
         uint32_t                                     m_uploadSlotIndex = 0;
-        VkCommandBuffer                              m_batchCmd        = VK_NULL_HANDLE;
-        bool                                         m_batchOpen       = false;
+        VkCommandBuffer                              m_batchCmd             = VK_NULL_HANDLE;
+        bool                                         m_batchOpen            = false;
+        bool                                         m_batchHasWork         = false;
+        bool                                         m_batchHasBufferCopy   = false;
+        std::array<TVkRetireSlot, g_kFramesInFlight> m_retireSlots{};
         VkDescriptorPool                             m_descPool        = VK_NULL_HANDLE;
         TVkLayouts               m_layouts{};
         std::vector<VkSemaphore> m_renderDoneSems;

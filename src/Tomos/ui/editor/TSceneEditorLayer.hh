@@ -25,6 +25,7 @@ namespace Tomos
     private:
         void drawMenuBar();
         void drawDockspace();
+        void syncSceneFromManager();
         void syncSceneTexture();
         void syncRenderExtent();
         void saveScene();
@@ -32,9 +33,10 @@ namespace Tomos
 
         TSceneEditorContext m_ctx;
         void*               m_registeredTex = nullptr;
-        uint32_t            m_texWidth      = 0;
-        uint32_t            m_texHeight     = 0;
-        uint32_t            m_texGeneration = 0;
+        VkImageView         m_registeredView = VK_NULL_HANDLE;
+        uint32_t            m_texWidth       = 0;
+        uint32_t            m_texHeight      = 0;
+        uint32_t            m_texGeneration  = 0;
         uint32_t            m_pendingWidth  = 0;
         uint32_t            m_pendingHeight = 0;
         int                 m_pendingStable = 0;

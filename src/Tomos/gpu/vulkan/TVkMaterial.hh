@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <glm/glm.hpp>
 #include <vulkan/vulkan.h>
 
@@ -10,6 +11,7 @@
 
 namespace Tomos
 {
+    inline constexpr uint32_t g_kMaterialFramesInFlight = 3;
     struct TVkMaterialDesc
     {
         glm::vec4        m_baseColorFactor = glm::vec4( 1.0f );
@@ -30,14 +32,21 @@ namespace Tomos
         const TVkImage* m_normalTexture   = nullptr;
     };
 
+    class TVkGpu;
+
     class TVkMaterial
     {
     public:
         TVkMaterial() = default;
         TVkMaterial( VkDevice p_device, VkPhysicalDevice p_physDevice, VkDescriptorPool p_pool, VkDescriptorSetLayout p_layout, const TVkMaterialDesc& p_desc );
+        ~TVkMaterial();
 
         TVkMaterial( const TVkMaterial& )            = delete;
         TVkMaterial& operator=( const TVkMaterial& ) = delete;
+        TVkMaterial( TVkMaterial&& )                 = delete;
+        TVkMaterial& operator=( TVkMaterial&& )      = delete;
+
+        void retireInto( TVkGpu& p_gpu );
 
         void push();
 
@@ -79,7 +88,9 @@ namespace Tomos
         [[nodiscard]] float            normalScale() const { return m_ubo.m_normalScale; }
         [[nodiscard]] float            alphaCutoff() const { return m_ubo.m_alphaCutoff; }
 
-        [[nodiscard]] VkDescriptorSet  descriptorSet() const { return m_descriptorSet; }
+        // Upload dirty UBO into this FIF slot (safe: slot fence waited before reuse) and return its set.
+        [[nodiscard]] VkDescriptorSet descriptorSet( uint32_t p_frameIndex ) const;
+
         [[nodiscard]] bool             hasNormalMap() const { return m_hasNormalMap; }
         [[nodiscard]] bool             doubleSided() const { return m_doubleSided; }
         [[nodiscard]] TMatAlpha        alphaMode() const { return m_alphaMode; }
@@ -127,14 +138,19 @@ namespace Tomos
             uint32_t  m_pad1 = 0;
         };
 
-        VkDevice         m_device        = VK_NULL_HANDLE;
-        VkDescriptorSet  m_descriptorSet = VK_NULL_HANDLE;
-        TVkBuffer        m_uniformBuffer;
-        TMaterialUBO     m_ubo{};
-        bool             m_hasNormalMap = false;
-        bool             m_doubleSided  = false;
-        TMatAlpha        m_alphaMode    = TMatAlpha::Opaque;
-        TMeshTechniqueId m_technique    = TMeshTechniqueId::Forward;
+        void uploadSlot( uint32_t p_slot ) const;
+
+        VkDevice         m_device = VK_NULL_HANDLE;
+        VkDescriptorPool m_pool   = VK_NULL_HANDLE;
+        // Per-FIF UBO + set so host push cannot overwrite an in-flight slot.
+        std::array<VkDescriptorSet, g_kMaterialFramesInFlight> m_descriptorSets{};
+        std::array<TVkBuffer, g_kMaterialFramesInFlight>       m_uniformBuffers{};
+        mutable uint32_t                               m_uploadedMask = 0;  // bit i = slot i has current m_ubo
+        TMaterialUBO                                   m_ubo{};
+        bool                                           m_hasNormalMap = false;
+        bool                                           m_doubleSided  = false;
+        TMatAlpha                                      m_alphaMode    = TMatAlpha::Opaque;
+        TMeshTechniqueId                               m_technique    = TMeshTechniqueId::Forward;
 
         const TVkImage* m_baseTexture     = nullptr;
         const TVkImage* m_metRghTexture   = nullptr;

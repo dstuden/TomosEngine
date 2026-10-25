@@ -262,9 +262,13 @@ namespace Tomos
                 continue;
             }
 
-            // Parented dynamics can accumulate float error vs lastWritten — use epsilon.
-            const glm::vec3 delta = nodeWorld - entry.m_lastWritten;
-            if ( glm::dot( delta, delta ) > g_kEpsilon * g_kEpsilon )
+            // Parented dynamics can accumulate float error vs lastWritten — scale epsilon
+            // by pose magnitude so round-trip noise is not treated as an external write.
+            const glm::vec3 delta   = nodeWorld - entry.m_lastWritten;
+            const float     maxLen2 = std::max( glm::dot( entry.m_lastWritten, entry.m_lastWritten ), glm::dot( nodeWorld, nodeWorld ) );
+            const float     scale   = std::max( 1.0f, std::sqrt( maxLen2 ) );
+            const float     eps     = g_kEpsilon * scale;
+            if ( glm::dot( delta, delta ) > eps * eps )
             {
                 entry.m_position         = nodeWorld;
                 entry.m_previousPosition = nodeWorld;
@@ -502,33 +506,60 @@ namespace Tomos
     void TPhysicsSystem::emitOverlap( TColliderComponent& p_a, TSceneNode& p_nodeA, TColliderComponent& p_b, TSceneNode& p_nodeB, TOverlapPhase p_phase )
     {
         ++m_lastTriggerEventCount;
-        if ( p_a.m_onOverlap ) p_a.m_onOverlap( p_nodeA, p_nodeB, p_phase );
-        if ( p_b.m_onOverlap ) p_b.m_onOverlap( p_nodeB, p_nodeA, p_phase );
-        if ( m_overlapListener ) m_overlapListener( p_nodeA, p_nodeB, p_phase );
+        if ( !p_a.m_onOverlap && !p_b.m_onOverlap && !m_overlapListener ) return;
+
+        // Capture identities + copy callbacks before invoke — a callback may destroy either side.
+        TColliderComponent* const a        = &p_a;
+        TColliderComponent* const b        = &p_b;
+        TSceneNode* const         nodeA    = &p_nodeA;
+        TSceneNode* const         nodeB    = &p_nodeB;
+        const TOverlapCallback    cbA      = p_a.m_onOverlap;
+        const TOverlapCallback    cbB      = p_b.m_onOverlap;
+        const TOverlapListener    listener = m_overlapListener;
+
+        if ( cbA ) cbA( *nodeA, *nodeB, p_phase );
+        if ( !m_colliders.contains( a ) || !m_colliders.contains( b ) ) return;
+        if ( cbB ) cbB( *nodeB, *nodeA, p_phase );
+        if ( !m_colliders.contains( a ) || !m_colliders.contains( b ) ) return;
+        if ( listener ) listener( *nodeA, *nodeB, p_phase );
     }
 
-    void TPhysicsSystem::finishOverlapFrame( const std::unordered_set<TOverlapKey, TOverlapKeyHash>& p_current )
+    void TPhysicsSystem::finishOverlapFrame()
     {
+        // Snapshot events, commit active set (swap — no heap copy), then dispatch.
+        // Member scratches (not frame arena): physics can run multiple fixed steps per frame.
+        m_scratchOverlapEvents.clear();
+        m_scratchOverlapEvents.reserve( m_activeOverlaps.size() + m_scratchOverlaps.size() );
+
         for ( const TOverlapKey& key : m_activeOverlaps )
         {
-            if ( p_current.contains( key ) ) continue;
+            if ( m_scratchOverlaps.contains( key ) ) continue;
             auto aIt = m_colliders.find( key.m_a );
             auto bIt = m_colliders.find( key.m_b );
             if ( aIt == m_colliders.end() || bIt == m_colliders.end() ) continue;
-            emitOverlap( *aIt->second.m_collider, *aIt->second.m_node, *bIt->second.m_collider, *bIt->second.m_node, TOverlapPhase::Exit );
+            m_scratchOverlapEvents.push_back(
+                    { aIt->second.m_collider, aIt->second.m_node, bIt->second.m_collider, bIt->second.m_node, TOverlapPhase::Exit } );
         }
 
-        for ( const TOverlapKey& key : p_current )
+        for ( const TOverlapKey& key : m_scratchOverlaps )
         {
             auto aIt = m_colliders.find( key.m_a );
             auto bIt = m_colliders.find( key.m_b );
             if ( aIt == m_colliders.end() || bIt == m_colliders.end() ) continue;
 
             const TOverlapPhase phase = m_activeOverlaps.contains( key ) ? TOverlapPhase::Stay : TOverlapPhase::Enter;
-            emitOverlap( *aIt->second.m_collider, *aIt->second.m_node, *bIt->second.m_collider, *bIt->second.m_node, phase );
+            m_scratchOverlapEvents.push_back(
+                    { aIt->second.m_collider, aIt->second.m_node, bIt->second.m_collider, bIt->second.m_node, phase } );
         }
 
-        m_activeOverlaps = p_current;
+        m_activeOverlaps.swap( m_scratchOverlaps );
+        m_scratchOverlaps.clear();
+
+        for ( const TOverlapEvent& e : m_scratchOverlapEvents )
+        {
+            if ( !m_colliders.contains( e.m_a ) || !m_colliders.contains( e.m_b ) ) continue;
+            emitOverlap( *e.m_a, *e.m_nodeA, *e.m_b, *e.m_nodeB, e.m_phase );
+        }
     }
 
     void TPhysicsSystem::collideAndResolve()
@@ -694,7 +725,7 @@ namespace Tomos
             }
         }
 
-        finishOverlapFrame( m_scratchOverlaps );
+        finishOverlapFrame();
     }
 
     void TPhysicsSystem::writeTransforms()

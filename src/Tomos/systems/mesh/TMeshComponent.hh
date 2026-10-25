@@ -47,6 +47,9 @@ namespace Tomos
 
         bool rebind( const TAssetSystem& p_assets );
 
+        // Set asset ref + borrowed pointers + generation together (inspector / browser / load).
+        void bind( TMeshAssetRef p_ref, const TVkMesh* p_mesh, const TVkMaterial* p_material, TResourceGeneration p_generation );
+
         // Resolve override paths from the scene resource bag.
         void rebindOverrides( TSceneResourceBag& p_bag, TVkGpu& p_gpu );
     };
@@ -63,15 +66,23 @@ namespace Tomos
             m_handle = p_node != nullptr ? p_node->handle() : TNodeHandle{};
         }
 
+        // Strict: require store + live handle whose getNode matches the cached pointer.
+        // Never returns a raw m_node when the handle/store check cannot be performed.
         [[nodiscard]] TSceneNode* liveNode( const TLevelStore* p_store ) const
         {
-            if ( m_node != nullptr && m_handle.valid() && p_store != nullptr && p_store->getNode( m_handle ) != m_node ) return nullptr;
-            return m_node;
+            if ( p_store == nullptr || !m_handle.valid() || m_node == nullptr ) return nullptr;
+            return p_store->getNode( m_handle ) == m_node ? m_node : nullptr;
         }
 
-        TSceneNode* resolve( const TLevelStore* p_store )
+        // Refresh m_node from the handle (source of truth after pool reuse / destroy).
+        TSceneNode* resolve( TLevelStore* p_store )
         {
-            m_node = liveNode( p_store );
+            if ( p_store == nullptr || !m_handle.valid() )
+            {
+                m_node = nullptr;
+                return nullptr;
+            }
+            m_node = p_store->getNode( m_handle );
             return m_node;
         }
     };
@@ -95,5 +106,10 @@ namespace Tomos
 
         std::vector<TSkinJoint> m_joints;
         std::vector<glm::mat4>  m_boneMatrices;
+
+        // World-space cull sphere (mesh-node origin, radius covering joints).
+        // Written while resolving bones / from populate; < 0 ⇒ not yet computed.
+        mutable glm::vec3 m_cullCenter{ 0.0f };
+        mutable float     m_cullRadius = -1.0f;
     };
 }  // namespace Tomos

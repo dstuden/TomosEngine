@@ -1,10 +1,6 @@
 #pragma once
 
-#include <cassert>
-#include <chrono>
 #include <deque>
-#include <format>
-#include <iomanip>
 #include <iostream>
 #include <mutex>
 #include <source_location>
@@ -43,23 +39,10 @@ namespace Tomos
 
         static TLogger& getInstance();
 
-        template<typename T>
-        TLogger& operator<<( const T& p_message )
-        {
-            std::lock_guard<std::mutex> lock( m_mutex );
-            std::ostringstream          oss;
-            oss << p_message;
-            const std::string chunk = oss.str();
-            std::cout << chunk << std::flush;
-            m_currentMessage += chunk;
-            return *this;
-        }
-
         typedef std::ostream& ( *ManipFn )( std::ostream& );
-        TLogger& operator<<( ManipFn p_manip );
 
-        static void beginEntry( TLogLevel p_level = TLogLevel::INFO, std::source_location p_location = std::source_location::current() );
-        static void endEntry();
+        // Emit one complete line under a single lock (console + ring).
+        static void emitLine( TLogLevel p_level, std::source_location p_location, std::string p_message );
 
         TLogger( const TLogger& )            = delete;
         TLogger& operator=( const TLogger& ) = delete;
@@ -68,52 +51,46 @@ namespace Tomos
         static void                   clearRing();
 
     private:
-        TLogger() : m_currentLevel( TLogLevel::INFO ) {}
-
+        TLogger()  = default;
         ~TLogger() = default;
 
-        void flushCurrentLocked();
-
-        std::mutex m_mutex{};
-        TLogLevel  m_currentLevel;
-
-        TLogLevel   m_entryLevel = TLogLevel::INFO;
-        std::string m_entryTime;
-        std::string m_entryFunction;
-        std::string m_currentMessage;
-        bool        m_entryOpen = false;
-
+        std::mutex            m_mutex{};
         std::deque<TLogEntry> m_ring;
 
         static std::string getTimestamp();
-        std::string        getPrefix();
-        void               setLogLevel( TLogLevel p_level );
+        static std::string getPrefix( TLogLevel p_level, const std::string& p_timestamp );
     };
 
     class TLogLine
     {
     public:
-        explicit TLogLine( TLogLevel p_level, std::source_location p_location = std::source_location::current() )
+        explicit TLogLine( TLogLevel p_level, std::source_location p_location = std::source_location::current() ) :
+            m_level( p_level ), m_location( p_location ), m_active( true )
         {
-            TLogger::beginEntry( p_level, p_location );
-            m_active = true;
         }
 
         ~TLogLine()
         {
-            if ( m_active ) TLogger::endEntry();
+            if ( m_active ) TLogger::emitLine( m_level, m_location, m_buf.str() );
         }
 
         TLogLine( const TLogLine& )            = delete;
         TLogLine& operator=( const TLogLine& ) = delete;
 
-        TLogLine( TLogLine&& p_other ) noexcept : m_active( p_other.m_active ) { p_other.m_active = false; }
+        TLogLine( TLogLine&& p_other ) noexcept :
+            m_level( p_other.m_level ), m_location( p_other.m_location ), m_buf( std::move( p_other.m_buf ) ), m_active( p_other.m_active )
+        {
+            p_other.m_active = false;
+        }
 
         TLogLine& operator=( TLogLine&& p_other ) noexcept
         {
             if ( this != &p_other )
             {
-                if ( m_active ) TLogger::endEntry();
+                if ( m_active ) TLogger::emitLine( m_level, m_location, m_buf.str() );
+                m_level          = p_other.m_level;
+                m_location       = p_other.m_location;
+                m_buf            = std::move( p_other.m_buf );
                 m_active         = p_other.m_active;
                 p_other.m_active = false;
             }
@@ -123,18 +100,21 @@ namespace Tomos
         template<typename T>
         TLogLine& operator<<( const T& p_message )
         {
-            if ( m_active ) TLogger::getInstance() << p_message;
+            if ( m_active ) m_buf << p_message;
             return *this;
         }
 
         TLogLine& operator<<( TLogger::ManipFn p_manip )
         {
-            if ( m_active ) TLogger::getInstance() << p_manip;
+            if ( m_active ) p_manip( m_buf );
             return *this;
         }
 
     private:
-        bool m_active = false;
+        TLogLevel            m_level = TLogLevel::INFO;
+        std::source_location m_location{};
+        std::ostringstream   m_buf;
+        bool                 m_active = false;
     };
 
 }  // namespace Tomos

@@ -29,8 +29,10 @@ namespace Tomos
 
         float     m_near = 0.1f;
         float     m_far  = 1000.0f;
-        glm::mat4 m_proj{ 1.0f };     // SAO position reconstruction (McGuire eq. 3)
+        float     m_dt   = 0.0f;  // wall-clock frame dt (temporal post filters)
+        glm::mat4 m_proj{ 1.0f };
         glm::mat4 m_projInv{ 1.0f };
+        glm::mat4 m_view{ 1.0f };
         glm::mat4 m_viewInv{ 1.0f };
 
         VkImage     m_outputImage  = VK_NULL_HANDLE;

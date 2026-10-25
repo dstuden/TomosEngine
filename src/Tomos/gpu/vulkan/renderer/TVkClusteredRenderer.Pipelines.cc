@@ -227,7 +227,6 @@ namespace Tomos
             raster.frontFace   = VK_FRONT_FACE_COUNTER_CLOCKWISE;
             raster.lineWidth   = 1.0f;
 
-            // Cutout: Mask-like (no blend, depth write). Blend: no depth write.
             VkPipelineDepthStencilStateCreateInfo spriteDepth{};
             spriteDepth.sType           = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
             spriteDepth.depthTestEnable = VK_TRUE;

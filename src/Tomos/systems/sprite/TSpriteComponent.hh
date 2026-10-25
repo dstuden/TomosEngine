@@ -1,7 +1,6 @@
 #pragma once
 
 #include <glm/glm.hpp>
-#include <string>
 
 #include "Tomos/gpu/TBillboardMode.hh"
 #include "Tomos/gpu/TSpriteAlphaMode.hh"
@@ -18,7 +17,6 @@ namespace Tomos
     public:
         explicit TSpriteComponent( const TVkImage* p_texture = nullptr ) : m_texture( p_texture ) {}
 
-        TBagTextureRef         m_textureRef{};
         TBagAnimatedTextureRef m_animRef{};
         const TVkImage*        m_texture = nullptr;
 

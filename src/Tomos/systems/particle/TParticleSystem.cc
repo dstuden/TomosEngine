@@ -5,7 +5,9 @@
 #include <unordered_set>
 #include <vector>
 
+#include "Tomos/core/scene/TScene.hh"
 #include "Tomos/core/scene/TSceneNode.hh"
+#include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/util/logger/TLogger.hh"
 
@@ -25,8 +27,48 @@ namespace Tomos
 
     void TParticleSystem::componentDestroyed( TSceneNode& /*p_node*/, TComponent& p_component )
     {
-        m_emitters.erase( &dynamic_cast<TParticleEmitterComponent&>( p_component ) );
+        auto& emitter = dynamic_cast<TParticleEmitterComponent&>( p_component );
+
+        if ( m_scene != nullptr && m_gpu != nullptr && emitter.m_texture != nullptr )
+        {
+            m_scene->resources().releaseTexture( *m_gpu, emitter.m_texture );
+            emitter.m_texture = nullptr;
+        }
+
+        m_emitters.erase( &emitter );
         m_lastTextureFingerprint.reset();
+    }
+
+    void TParticleSystem::wipeTextureTable()
+    {
+        m_textures.assign( 1, nullptr );  // keep default slot 0
+        m_texToIndex.clear();
+        m_freeSlots.clear();
+        m_lastTextureFingerprint.reset();
+        m_overflowWarned = false;
+    }
+
+    void TParticleSystem::syncBagGeneration()
+    {
+        if ( m_scene == nullptr ) return;
+
+        const TResourceGeneration bagGen = m_scene->resources().generation();
+        if ( m_bagGen == 0 )
+        {
+            m_bagGen = bagGen;
+            return;
+        }
+        if ( bagGen == m_bagGen ) return;
+
+        // Bag clear retires images. Null component borrows (do not releaseTexture —
+        // the bag already destroyed them) and wipe the slot table so populate cannot UAF.
+        for ( const auto& [ emitter, node ] : m_emitters )
+        {
+            ( void ) node;
+            emitter->m_texture = nullptr;
+        }
+        wipeTextureTable();
+        m_bagGen = bagGen;
     }
 
     size_t TParticleSystem::computeTextureFingerprint() const
@@ -60,12 +102,14 @@ namespace Tomos
             if ( emitter->m_texture != nullptr ) live.insert( emitter->m_texture );
         }
 
-        // Release slots no longer referenced by any emitter (indices stay reserved
-        // in m_textures so lingering GPU particles keep a valid sampler until reuse).
+        // Release slots no longer referenced by any emitter. Null the slot pointer so
+        // descriptor setup cannot UAF after bag/asset teardown (indices stay reserved
+        // for reuse; GPU particles fall back to the default sampler while the slot is free).
         for ( auto it = m_texToIndex.begin(); it != m_texToIndex.end(); )
         {
             if ( live.find( it->first ) == live.end() )
             {
+                m_textures[ it->second ] = nullptr;
                 m_freeSlots.push_back( it->second );
                 it = m_texToIndex.erase( it );
             }
@@ -116,6 +160,8 @@ namespace Tomos
         p_state.m_emitters.clear();
         p_state.m_particleDt = p_dt;
         m_overflowWarned     = false;
+
+        syncBagGeneration();
 
         const size_t fingerprint = computeTextureFingerprint();
         if ( !m_lastTextureFingerprint || *m_lastTextureFingerprint != fingerprint )

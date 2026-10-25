@@ -8,7 +8,6 @@
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/gpu/vulkan/post/TPostBloom.hh"
 #include "Tomos/gpu/vulkan/post/TPostFog.hh"
-#include "Tomos/gpu/vulkan/post/TPostSAO.hh"
 #include "Tomos/gpu/vulkan/post/TPostTonemap.hh"
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
 #include "Tomos/util/reflect/TReflectEnum.hh"
@@ -154,7 +153,6 @@ namespace Tomos
                 }
                 if ( auto* fog = renderer->postStack().find<TPostFog>() ) Reflect::editFields( *fog );
                 if ( auto* bloom = renderer->postStack().find<TPostBloom>() ) Reflect::editFields( *bloom );
-                if ( auto* sao = renderer->postStack().find<TPostSAO>() ) Reflect::editFields( *sao );
             }
         }
 

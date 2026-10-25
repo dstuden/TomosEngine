@@ -1,6 +1,7 @@
 #include "Tomos/systems/asset/TAssetLoadQueue.hh"
 
 #include <chrono>
+#include <stdexcept>
 #include <utility>
 
 #include "Tomos/core/scene/TScene.hh"
@@ -108,21 +109,17 @@ namespace Tomos
         return it->second.m_error;
     }
 
-    TSceneNode* TAssetLoadQueue::takeRoot( TAssetLoadHandle p_handle, TScene& p_scene )
+    TSceneNode* TAssetLoadQueue::instantiate( TAssetLoadHandle p_handle, TScene& p_scene, TSceneNode* p_parent )
     {
-        TNodeHandle        h;
-        const TLevelStore* store = nullptr;
+        TGpuAsset* asset = nullptr;
         {
             std::lock_guard lock( m_mutex );
             const auto      it = m_entries.find( p_handle.m_id );
-            if ( it == m_entries.end() ) return nullptr;
-            h                       = it->second.m_root;
-            store                   = it->second.m_rootStore;
-            it->second.m_root       = {};
-            it->second.m_rootStore  = nullptr;
+            if ( it == m_entries.end() || it->second.m_status != TAssetLoadStatus::Ready ) return nullptr;
+            asset = it->second.m_asset;
         }
-        if ( !h.valid() || store != &p_scene.store() ) return nullptr;
-        return p_scene.store().getNode( h );
+        if ( asset == nullptr ) return nullptr;
+        return asset->instantiate( p_scene.store(), p_parent, m_assets.generation() );
     }
 
     void TAssetLoadQueue::onComplete( TAssetLoadHandle p_handle, TCompleteFn p_fn )
@@ -240,8 +237,37 @@ namespace Tomos
             {
                 if ( !preferredName.empty() ) job.m_package.m_name = preferredName;
 
-                TLoadResult result = TGltfLoader::uploadGpu( std::move( job.m_package ), *m_gpu, p_scene.store() );
-                if ( result.m_asset == nullptr )
+                // Skip GPU upload when the registry name is already taken.
+                // Same stable id → Ready with existing. Different file, same stem → fail clearly.
+                if ( TGpuAsset* clash = m_assets.maybeGetAsset( job.m_package.m_name ) )
+                {
+                    const std::string pkgId = job.m_package.m_id.empty() ? TAssetSystem::makeStableId( job.m_package.m_sourcePath ) : job.m_package.m_id;
+                    const bool        same =
+                            ( !clash->m_id.empty() && clash->m_id == pkgId ) || ( !clash->m_sourcePath.empty() && clash->m_sourcePath == pkgId );
+                    {
+                        std::lock_guard lock( m_mutex );
+                        auto            it = m_entries.find( job.m_id );
+                        if ( it == m_entries.end() ) continue;
+                        if ( same )
+                        {
+                            it->second.m_asset = clash;
+                            cbs                = takeCallbacks( it->second, TAssetLoadStatus::Ready );
+                            doneStatus         = TAssetLoadStatus::Ready;
+                        }
+                        else
+                        {
+                            it->second.m_error = "asset name '" + job.m_package.m_name + "' already registered (pass p_replace to overwrite)";
+                            TLOG_ERROR() << "[TAssetLoadQueue] Register refused '" << path << "': " << it->second.m_error;
+                            cbs        = takeCallbacks( it->second, TAssetLoadStatus::Failed );
+                            doneStatus = TAssetLoadStatus::Failed;
+                        }
+                    }
+                    runLoadCallbacks( cbs, doneStatus );
+                    continue;
+                }
+
+                std::unique_ptr<TGpuAsset> uploaded = TGltfLoader::uploadGpu( std::move( job.m_package ), *m_gpu );
+                if ( uploaded == nullptr )
                 {
                     {
                         std::lock_guard lock( m_mutex );
@@ -255,20 +281,34 @@ namespace Tomos
                     continue;
                 }
 
-                TGpuAsset*        raw        = result.m_asset.get();
-                const TNodeHandle rootHandle = result.m_root != nullptr ? result.m_root->handle() : TNodeHandle{};
-                m_assets.registerAsset( std::move( result.m_asset ) );
+                // Registration only — callers instantiate() when they want a scene hierarchy.
+                TGpuAsset* raw = m_assets.registerAsset( uploaded, m_gpu, /*p_replace=*/false );
+                if ( raw == nullptr )
+                {
+                    // Race: name appeared between pre-check and register. Retire the orphan upload.
+                    m_assets.discardUnregistered( std::move( uploaded ), m_gpu );
+                    {
+                        std::lock_guard lock( m_mutex );
+                        auto            it = m_entries.find( job.m_id );
+                        if ( it == m_entries.end() ) continue;
+                        it->second.m_error = "asset name already registered (pass p_replace to overwrite)";
+                        TLOG_ERROR() << "[TAssetLoadQueue] Register refused '" << path << "': " << it->second.m_error;
+                        cbs        = takeCallbacks( it->second, TAssetLoadStatus::Failed );
+                        doneStatus = TAssetLoadStatus::Failed;
+                    }
+                    runLoadCallbacks( cbs, doneStatus );
+                    continue;
+                }
+
                 registeredAny = true;
 
                 {
                     std::lock_guard lock( m_mutex );
                     auto            it = m_entries.find( job.m_id );
                     if ( it == m_entries.end() ) continue;
-                    it->second.m_asset     = raw;
-                    it->second.m_root      = rootHandle;
-                    it->second.m_rootStore = &p_scene.store();
-                    cbs                    = takeCallbacks( it->second, TAssetLoadStatus::Ready );
-                    doneStatus             = TAssetLoadStatus::Ready;
+                    it->second.m_asset = raw;
+                    cbs                = takeCallbacks( it->second, TAssetLoadStatus::Ready );
+                    doneStatus         = TAssetLoadStatus::Ready;
                 }
                 runLoadCallbacks( cbs, doneStatus );
             }
@@ -300,6 +340,8 @@ namespace Tomos
 
     void TAssetLoadQueue::waitUntil( const std::function<bool()>& p_pred, TScene& p_scene )
     {
+        if ( m_gpu == nullptr ) throw std::runtime_error( "[TAssetLoadQueue] waitUntil called with null GPU" );
+
         while ( !p_pred() )
         {
             tick( p_scene );

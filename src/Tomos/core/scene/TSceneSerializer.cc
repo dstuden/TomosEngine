@@ -234,7 +234,7 @@ namespace Tomos
             // Bag images/samplers may still be bound in in-flight descriptor sets.
             p_gpu.waitIdle();
             p_scene.clearChildren();
-            p_scene.resources().clear();
+            p_scene.resources().clear( &p_gpu );
         }
 
         std::unordered_map<uint64_t, TSceneNode*> byId;

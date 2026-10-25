@@ -1,8 +1,10 @@
 #include "Tomos/core/scene/TSceneResourceBag.hh"
 
+#include <stdexcept>
+
 #include "Tomos/gpu/TGpuEnums.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
-#include "Tomos/util/image/TAnimatedTextureDecoder.hh"
+#include "Tomos/systems/texture/TAnimatedTextureDecoder.hh"
 #include "Tomos/util/image/TImageLoad.hh"
 #include "Tomos/util/logger/TLogger.hh"
 
@@ -106,11 +108,10 @@ namespace Tomos
 
         TAnimatedTexture* raw = anim.get();
         TVkImage*         img = raw->image();
-        if ( img != nullptr )
-        {
-            m_animatedByImage[ img ] = raw;
-            m_animatedPaths[ img ]   = p_path;
-        }
+        if ( img == nullptr ) return nullptr;
+
+        m_animatedByImage[ img ] = raw;
+        m_animatedPaths[ img ]   = p_path;
         m_animatedTextures.push_back( std::move( anim ) );
         return raw;
     }
@@ -129,52 +130,172 @@ namespace Tomos
         return it != m_animatedByImage.end() ? it->second : nullptr;
     }
 
-    void TSceneResourceBag::tickAnimatedTextures( TVkGpu& p_gpu, float p_dt )
-    {
-        if ( m_animatedTextures.empty() ) return;
-
-        p_gpu.beginUploadBatch();
-        for ( auto& anim : m_animatedTextures )
-        {
-            if ( anim ) anim->tick( p_gpu, p_dt );
-        }
-        p_gpu.endUploadBatch();
-    }
-
     void TSceneResourceBag::tickAnimatedTextures( TVkGpu& p_gpu, float p_dt, const std::unordered_set<const TVkImage*>& p_inUse )
     {
         if ( p_inUse.empty() ) return;
 
-        p_gpu.beginUploadBatch();
+        // Advance clocks first; only open a transfer batch when something is dirty.
+        std::vector<TAnimatedTexture*> dirty;
+        dirty.reserve( p_inUse.size() );
         for ( const TVkImage* img : p_inUse )
         {
-            if ( auto* anim = findAnimatedTexture( img ) ) anim->tick( p_gpu, p_dt );
+            TAnimatedTexture* anim = findAnimatedTexture( img );
+            if ( anim != nullptr && anim->advance( p_dt ) ) dirty.push_back( anim );
         }
+        if ( dirty.empty() ) return;
+
+        p_gpu.beginUploadBatch();
+        for ( TAnimatedTexture* anim : dirty ) anim->uploadIfDirty( p_gpu );
         p_gpu.endUploadBatch();
     }
 
-    TVkImage* TSceneResourceBag::resolveTexture( TVkGpu& p_gpu, const std::string& p_path, const TBagAnimatedTextureRef& p_opts )
+    void TSceneResourceBag::destroyAnimatedTexture( TVkGpu* p_gpu, TAnimatedTexture* p_anim )
+    {
+        if ( p_anim == nullptr ) return;
+
+        if ( TVkImage* img = p_anim->image() )
+        {
+            m_animatedByImage.erase( img );
+            m_animatedPaths.erase( img );
+            if ( p_gpu != nullptr ) p_anim->retireImage( *p_gpu );
+        }
+
+        for ( auto it = m_animatedTextures.begin(); it != m_animatedTextures.end(); ++it )
+        {
+            if ( it->get() != p_anim ) continue;
+            m_animatedTextures.erase( it );
+            break;
+        }
+    }
+
+    void TSceneResourceBag::releaseTexture( TVkGpu& p_gpu, const TVkImage* p_image )
+    {
+        TAnimatedTexture* anim = findAnimatedTexture( p_image );
+        if ( anim == nullptr ) return;
+
+        if ( const auto it = m_sharedAnimated.find( anim->path() ); it != m_sharedAnimated.end() && it->second.m_anim == anim )
+        {
+            if ( --it->second.m_refs > 0 ) return;
+            m_sharedAnimated.erase( it );
+        }
+
+        destroyAnimatedTexture( &p_gpu, anim );
+    }
+
+    TVkImage* TSceneResourceBag::resolveTexture( TVkGpu& p_gpu, const std::string& p_path, const TBagAnimatedTextureRef& p_opts, bool p_shared )
     {
         if ( p_path.empty() ) return nullptr;
 
-        if ( isAnimatedTexturePath( p_path ) )
+        if ( !isAnimatedTexturePath( p_path ) ) return loadImage( p_gpu, p_path );
+
+        TBagAnimatedTextureRef opts = p_opts;
+        if ( opts.m_path.empty() ) opts.m_path = p_path;
+
+        if ( p_shared )
         {
-            TBagAnimatedTextureRef opts = p_opts;
-            if ( opts.m_path.empty() ) opts.m_path = p_path;
-            if ( auto* anim = createAnimatedTexture( p_gpu, p_path, opts ) )
+            if ( const auto it = m_sharedAnimated.find( p_path ); it != m_sharedAnimated.end() )
             {
-                if ( TVkImage* img = anim->image() ) return img;
+                TAnimatedTexture* anim = it->second.m_anim;
+                TVkImage*         img  = anim != nullptr ? anim->image() : nullptr;
+                if ( img == nullptr ) return const_cast<TVkImage*>( &p_gpu.missingTexture() );
+                ++it->second.m_refs;
+                // Shared instances share one playback clock — opts apply only at create
+                // and on same-path bindTexture early-out (inspector edits).
+                return img;
             }
-            return const_cast<TVkImage*>( &p_gpu.missingTexture() );
+
+            TAnimatedTexture* anim = createAnimatedTexture( p_gpu, p_path, opts );
+            TVkImage*         img  = anim != nullptr ? anim->image() : nullptr;
+            if ( img == nullptr ) return const_cast<TVkImage*>( &p_gpu.missingTexture() );
+
+            m_sharedAnimated.emplace( p_path, TSharedAnimSlot{ anim, 1 } );
+            return img;
         }
 
-        return loadImage( p_gpu, p_path );
+        if ( auto* anim = createAnimatedTexture( p_gpu, p_path, opts ) )
+        {
+            if ( TVkImage* img = anim->image() ) return img;
+        }
+        return const_cast<TVkImage*>( &p_gpu.missingTexture() );
     }
 
-    void TSceneResourceBag::clear()
+    void TSceneResourceBag::bindTexture( TVkGpu& p_gpu, const TVkImage*& p_image, const TBagAnimatedTextureRef& p_ref, bool p_shared )
     {
+        if ( p_ref.empty() )
+        {
+            if ( p_image != nullptr )
+            {
+                releaseTexture( p_gpu, p_image );
+                p_image = nullptr;
+            }
+            return;
+        }
+
+        if ( p_image != nullptr )
+        {
+            if ( auto* anim = findAnimatedTexture( p_image ) )
+            {
+                if ( anim->path() == p_ref.m_path )
+                {
+                    anim->applyOpts( p_ref );
+                    return;
+                }
+            }
+            else if ( const std::string* path = findImagePath( p_image ); path != nullptr && *path == p_ref.m_path )
+            {
+                return;
+            }
+        }
+
+        const TVkImage* old = p_image;
+        p_image             = resolveTexture( p_gpu, p_ref.m_path, p_ref, p_shared );
+        if ( old != nullptr && old != p_image ) releaseTexture( p_gpu, old );
+    }
+
+    void TSceneResourceBag::clear( TVkGpu* p_gpu )
+    {
+        if ( p_gpu == nullptr )
+        {
+            bool hasGpu = false;
+            for ( const auto& img : m_images )
+            {
+                if ( img != nullptr && img->valid() )
+                {
+                    hasGpu = true;
+                    break;
+                }
+            }
+            if ( !hasGpu )
+            {
+                for ( const auto& anim : m_animatedTextures )
+                {
+                    if ( anim != nullptr && anim->valid() )
+                    {
+                        hasGpu = true;
+                        break;
+                    }
+                }
+            }
+            if ( hasGpu )
+                throw std::runtime_error( "[TSceneResourceBag] clear() with live GPU images requires a TVkGpu*" );
+        }
+
         if ( !m_clips.empty() || !m_images.empty() || !m_animatedTextures.empty() || !m_failedImagePaths.empty() || !m_failedAnimatedPaths.empty() )
             bumpGeneration();
+
+        if ( p_gpu != nullptr )
+        {
+            for ( auto& anim : m_animatedTextures )
+            {
+                if ( anim ) anim->retireImage( *p_gpu );
+            }
+            for ( auto& img : m_images )
+            {
+                if ( img == nullptr ) continue;
+                if ( img->valid() ) p_gpu->retire( std::move( *img ) );
+            }
+        }
+
         m_clips.clear();
         m_clipsByPath.clear();
         m_clipPaths.clear();
@@ -186,5 +307,6 @@ namespace Tomos
         m_animatedByImage.clear();
         m_animatedPaths.clear();
         m_failedAnimatedPaths.clear();
+        m_sharedAnimated.clear();
     }
 }  // namespace Tomos

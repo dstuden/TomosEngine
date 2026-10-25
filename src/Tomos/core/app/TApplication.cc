@@ -87,7 +87,7 @@ namespace Tomos
         if ( m_gpu ) m_gpu->waitIdle();
         m_layerStack.clear();
         m_sceneManager.shutdown();
-        m_assetSystem.clear();
+        m_assetSystem.clear( m_gpu.get() );
         m_assetLoadQueue.setGpu( nullptr );
         m_gpu.reset();
         TFrameAllocator::setCurrent( nullptr );

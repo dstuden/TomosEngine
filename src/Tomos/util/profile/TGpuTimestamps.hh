@@ -15,7 +15,7 @@
 
 namespace Tomos
 {
-    // GPU pass slots for timestamp queries. Post effects are split (SAO / Bloom / Tonemap).
+    // GPU pass slots for timestamp queries. Post effects are split (Bloom / Tonemap).
     enum class TGpuPass : uint32_t
     {
         Shadows = 0,
@@ -24,7 +24,6 @@ namespace Tomos
         ForwardBlend,
         ParticleSim,
         ParticleDraw,
-        SAO,
         Bloom,
         Tonemap,
         Count

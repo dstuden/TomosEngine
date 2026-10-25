@@ -50,8 +50,7 @@ namespace Tomos
         inline void setHandled( bool p_handled = true ) { m_handled = p_handled; }
 
     protected:
-        bool       m_handled = false;
-        TEventType m_type    = TEventType::NONE;
+        bool m_handled = false;
     };
 
     class TEventDispatcher
@@ -67,7 +66,8 @@ namespace Tomos
         {
             if ( m_event.getEventType() == T::getStaticType() )
             {
-                m_event.m_handled = p_func( *static_cast<T*>( &m_event ) );
+                // Always invoke the handler; OR so a prior true is not cleared by false.
+                m_event.m_handled |= p_func( *static_cast<T*>( &m_event ) );
                 return true;
             }
             return false;

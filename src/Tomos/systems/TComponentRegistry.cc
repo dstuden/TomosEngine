@@ -46,22 +46,34 @@ namespace Tomos
             return { p_j[ 0 ].get<float>(), p_j[ 1 ].get<float>(), p_j[ 2 ].get<float>(), p_j[ 3 ].get<float>() };
         }
 
-        TBagAnimatedTextureRef animRefFromJson( const json& p_j, const std::string& p_pathKey = "texturePath" )
+        // prefix "" → texturePath / animLoop / …; prefix "base" → baseTexturePath / baseAnimLoop / …
+        TBagAnimatedTextureRef animRefFromJson( const json& p_j, const std::string& p_prefix = {} )
         {
+            const std::string pathKey  = p_prefix.empty() ? "texturePath" : p_prefix + "TexturePath";
+            const std::string loopKey  = p_prefix.empty() ? "animLoop" : p_prefix + "AnimLoop";
+            const std::string playKey  = p_prefix.empty() ? "animPlaying" : p_prefix + "AnimPlaying";
+            const std::string speedKey = p_prefix.empty() ? "animSpeed" : p_prefix + "AnimSpeed";
+
             TBagAnimatedTextureRef ref{};
-            if ( p_j.contains( p_pathKey ) && p_j[ p_pathKey ].is_string() ) ref.m_path = p_j[ p_pathKey ].get<std::string>();
-            ref.m_looping = p_j.value( "animLoop", true );
-            ref.m_playing = p_j.value( "animPlaying", true );
-            ref.m_speed   = p_j.value( "animSpeed", 1.0f );
+            if ( p_j.contains( pathKey ) && p_j[ pathKey ].is_string() ) ref.m_path = p_j[ pathKey ].get<std::string>();
+            ref.m_looping = p_j.value( loopKey, true );
+            ref.m_playing = p_j.value( playKey, true );
+            ref.m_speed   = p_j.value( speedKey, 1.0f );
             return ref;
         }
 
-        void writeAnimFields( json& p_j, const TBagAnimatedTextureRef& p_ref )
+        void writeAnimFields( json& p_j, const TBagAnimatedTextureRef& p_ref, const std::string& p_prefix = {} )
         {
             if ( p_ref.empty() ) return;
-            if ( !p_ref.m_looping ) p_j[ "animLoop" ] = false;
-            if ( !p_ref.m_playing ) p_j[ "animPlaying" ] = false;
-            if ( p_ref.m_speed != 1.0f ) p_j[ "animSpeed" ] = p_ref.m_speed;
+            const std::string pathKey  = p_prefix.empty() ? "texturePath" : p_prefix + "TexturePath";
+            const std::string loopKey  = p_prefix.empty() ? "animLoop" : p_prefix + "AnimLoop";
+            const std::string playKey  = p_prefix.empty() ? "animPlaying" : p_prefix + "AnimPlaying";
+            const std::string speedKey = p_prefix.empty() ? "animSpeed" : p_prefix + "AnimSpeed";
+
+            p_j[ pathKey ] = p_ref.m_path;
+            if ( !p_ref.m_looping ) p_j[ loopKey ] = false;
+            if ( !p_ref.m_playing ) p_j[ playKey ] = false;
+            if ( p_ref.m_speed != 1.0f ) p_j[ speedKey ] = p_ref.m_speed;
         }
 
         const TVkImage* resolveTexture( const json& p_j, TComponentResolveCtx& p_ctx, TBagAnimatedTextureRef* p_outRef = nullptr )
@@ -77,17 +89,6 @@ namespace Tomos
             if ( p_tex == nullptr ) return nullptr;
             if ( const auto* path = p_ctx.m_bag.findImagePath( p_tex ) ) return *path;
             return nullptr;
-        }
-
-        TBagAnimatedTextureRef overrideRefFromJson( const json& p_j, const char* p_pathKey, const char* p_loopKey, const char* p_playKey,
-                                                    const char* p_speedKey )
-        {
-            TBagAnimatedTextureRef ref{};
-            if ( p_j.contains( p_pathKey ) && p_j[ p_pathKey ].is_string() ) ref.m_path = p_j[ p_pathKey ].get<std::string>();
-            ref.m_looping = p_j.value( p_loopKey, true );
-            ref.m_playing = p_j.value( p_playKey, true );
-            ref.m_speed   = p_j.value( p_speedKey, 1.0f );
-            return ref;
         }
     }  // namespace
 
@@ -205,20 +206,8 @@ namespace Tomos
                         j[ "meshIdx" ]     = ref.m_meshIdx;
                         j[ "materialIdx" ] = ref.m_materialIdx;
                     }
-                    if ( !mesh.m_baseTextureOverride.empty() )
-                    {
-                        j[ "baseTexturePath" ] = mesh.m_baseTextureOverride.m_path;
-                        if ( !mesh.m_baseTextureOverride.m_looping ) j[ "baseAnimLoop" ] = false;
-                        if ( !mesh.m_baseTextureOverride.m_playing ) j[ "baseAnimPlaying" ] = false;
-                        if ( mesh.m_baseTextureOverride.m_speed != 1.0f ) j[ "baseAnimSpeed" ] = mesh.m_baseTextureOverride.m_speed;
-                    }
-                    if ( !mesh.m_emissionTextureOverride.empty() )
-                    {
-                        j[ "emissionTexturePath" ] = mesh.m_emissionTextureOverride.m_path;
-                        if ( !mesh.m_emissionTextureOverride.m_looping ) j[ "emissionAnimLoop" ] = false;
-                        if ( !mesh.m_emissionTextureOverride.m_playing ) j[ "emissionAnimPlaying" ] = false;
-                        if ( mesh.m_emissionTextureOverride.m_speed != 1.0f ) j[ "emissionAnimSpeed" ] = mesh.m_emissionTextureOverride.m_speed;
-                    }
+                    writeAnimFields( j, mesh.m_baseTextureOverride, "base" );
+                    writeAnimFields( j, mesh.m_emissionTextureOverride, "emission" );
                     return j;
                 },
                 []( const json& p_j, TComponentResolveCtx& p_ctx )
@@ -231,10 +220,10 @@ namespace Tomos
                         if ( !p_ctx.m_assets.tryResolve( ref, mesh, material ) )
                             TLOG_WARN() << "[TComponentRegistry] mesh asset not found: " << ref.m_assetName;
                     }
-                    auto mc = std::make_unique<TMeshComponent>( ref, mesh, material, p_ctx.m_assets.generation(), p_j.value( "castShadow", true ) );
-                    mc->m_baseTextureOverride = overrideRefFromJson( p_j, "baseTexturePath", "baseAnimLoop", "baseAnimPlaying", "baseAnimSpeed" );
-                    mc->m_emissionTextureOverride =
-                            overrideRefFromJson( p_j, "emissionTexturePath", "emissionAnimLoop", "emissionAnimPlaying", "emissionAnimSpeed" );
+                    auto mc = std::make_unique<TMeshComponent>( std::move( ref ), mesh, material, p_ctx.m_assets.generation(),
+                                                                p_j.value( "castShadow", true ) );
+                    mc->m_baseTextureOverride     = animRefFromJson( p_j, "base" );
+                    mc->m_emissionTextureOverride = animRefFromJson( p_j, "emission" );
                     if ( p_ctx.m_gpu != nullptr && ( !mc->m_baseTextureOverride.empty() || !mc->m_emissionTextureOverride.empty() ) )
                         mc->rebindOverrides( p_ctx.m_bag, *p_ctx.m_gpu );
                     return mc;
@@ -300,6 +289,47 @@ namespace Tomos
                         j[ "asset" ] = ref.m_assetName;
                         j[ "clip" ]  = ref.m_clipName;
                     }
+
+                    const TAnimStateMachine& sm = anim.m_stateMachine;
+                    if ( sm.m_enabled || !sm.m_states.empty() || !sm.m_transitions.empty() )
+                    {
+                        json smJson{ { "enabled", sm.m_enabled }, { "current", sm.m_current } };
+
+                        json states = json::array();
+                        for ( const TAnimState& s : sm.m_states )
+                        {
+                            json          sj{ { "name", s.m_name }, { "speed", s.m_speed }, { "looping", s.m_looping } };
+                            TClipAssetRef sRef = s.m_clipRef;
+                            if ( sRef.empty() && s.m_clip != nullptr ) ( void ) p_ctx.m_assets.resolveClip( s.m_clip, sRef );
+                            if ( !sRef.empty() )
+                            {
+                                sj[ "asset" ] = sRef.m_assetName;
+                                sj[ "clip" ]  = sRef.m_clipName;
+                            }
+                            states.push_back( std::move( sj ) );
+                        }
+                        smJson[ "states" ] = std::move( states );
+
+                        json transitions = json::array();
+                        for ( const TAnimTransition& t : sm.m_transitions )
+                        {
+                            transitions.push_back( json{ { "from", t.m_from },
+                                                         { "to", t.m_to },
+                                                         { "boolParam", t.m_boolParam },
+                                                         { "boolValue", t.m_boolValue },
+                                                         { "fadeDuration", t.m_fadeDuration } } );
+                        }
+                        smJson[ "transitions" ] = std::move( transitions );
+
+                        if ( !sm.bools().empty() )
+                        {
+                            json bools = json::object();
+                            for ( const auto& [ name, value ] : sm.bools() ) bools[ name ] = value;
+                            smJson[ "bools" ] = std::move( bools );
+                        }
+
+                        j[ "stateMachine" ] = std::move( smJson );
+                    }
                     return j;
                 },
                 []( const json& p_j, TComponentResolveCtx& p_ctx )
@@ -316,6 +346,47 @@ namespace Tomos
                         anim->m_clipRef         = ref;
                         anim->m_clip            = p_ctx.m_assets.tryResolve( ref );
                         anim->m_boundGeneration = p_ctx.m_assets.generation();
+                    }
+
+                    if ( p_j.contains( "stateMachine" ) && p_j[ "stateMachine" ].is_object() )
+                    {
+                        const json&          smJ = p_j[ "stateMachine" ];
+                        TAnimStateMachine&   sm  = anim->m_stateMachine;
+                        sm.m_enabled             = smJ.value( "enabled", false );
+                        sm.m_current             = smJ.value( "current", std::string{} );
+
+                        if ( smJ.contains( "states" ) && smJ[ "states" ].is_array() )
+                        {
+                            for ( const json& sj : smJ[ "states" ] )
+                            {
+                                TClipAssetRef sRef{ sj.value( "asset", std::string{} ), sj.value( "clip", std::string{} ) };
+                                const TAnimationClip* clip = sRef.empty() ? nullptr : p_ctx.m_assets.tryResolve( sRef );
+                                sm.addState( sj.value( "name", std::string{} ), std::move( sRef ), clip, sj.value( "speed", 1.0f ),
+                                             sj.value( "looping", true ) );
+                            }
+                        }
+
+                        if ( smJ.contains( "transitions" ) && smJ[ "transitions" ].is_array() )
+                        {
+                            for ( const json& tj : smJ[ "transitions" ] )
+                            {
+                                sm.addTransition( tj.value( "from", std::string{} ), tj.value( "to", std::string{} ),
+                                                  tj.value( "boolParam", std::string{} ), tj.value( "boolValue", true ),
+                                                  tj.value( "fadeDuration", 0.25f ) );
+                            }
+                        }
+
+                        if ( smJ.contains( "bools" ) && smJ[ "bools" ].is_object() )
+                        {
+                            for ( auto it = smJ[ "bools" ].begin(); it != smJ[ "bools" ].end(); ++it )
+                            {
+                                if ( it.value().is_boolean() ) sm.setBool( it.key(), it.value().get<bool>() );
+                            }
+                        }
+
+                        // Keep gen in sync when SM refs were resolved (clip may still be empty).
+                        if ( !sm.m_states.empty() && anim->m_boundGeneration == 0 )
+                            anim->m_boundGeneration = p_ctx.m_assets.generation();
                     }
                     return anim;
                 } ) );
@@ -336,12 +407,7 @@ namespace Tomos
                                    { "visible", spr.m_visible } };
                     if ( !spr.m_animRef.empty() )
                     {
-                        j[ "texturePath" ] = spr.m_animRef.m_path;
                         writeAnimFields( j, spr.m_animRef );
-                    }
-                    else if ( !spr.m_textureRef.empty() )
-                    {
-                        j[ "texturePath" ] = spr.m_textureRef.m_path;
                     }
                     else
                     {
@@ -355,7 +421,6 @@ namespace Tomos
                     TBagAnimatedTextureRef animRef;
                     auto                   spr = std::make_unique<TSpriteComponent>( resolveTexture( p_j, p_ctx, &animRef ) );
                     spr->m_animRef             = animRef;
-                    if ( !animRef.empty() ) spr->m_textureRef = TBagTextureRef{ animRef.m_path };
                     spr->m_size     = jsonToVec2( p_j.value( "size", json::array() ), spr->m_size );
                     spr->m_color    = jsonToVec4( p_j.value( "color", json::array() ), spr->m_color );
                     spr->m_uvMin    = jsonToVec2( p_j.value( "uvMin", json::array() ), spr->m_uvMin );
@@ -377,7 +442,6 @@ namespace Tomos
                     auto        texPath = texturePathJson( p.m_texture, p_ctx );
                     if ( !p.m_animRef.empty() )
                     {
-                        j[ "texturePath" ] = p.m_animRef.m_path;
                         writeAnimFields( j, p.m_animRef );
                     }
                     else if ( !texPath.is_null() )

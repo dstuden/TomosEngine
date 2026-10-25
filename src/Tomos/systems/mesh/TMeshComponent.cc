@@ -22,28 +22,24 @@ namespace Tomos
             return false;
         }
 
+        // Keep m_ref; only refresh borrowed pointers + generation.
         m_mesh            = mesh;
         m_material        = mat;
         m_boundGeneration = p_assets.generation();
         return true;
     }
 
+    void TMeshComponent::bind( TMeshAssetRef p_ref, const TVkMesh* p_mesh, const TVkMaterial* p_material, TResourceGeneration p_generation )
+    {
+        m_ref             = std::move( p_ref );
+        m_mesh            = p_mesh;
+        m_material        = p_material;
+        m_boundGeneration = p_generation;
+    }
+
     void TMeshComponent::rebindOverrides( TSceneResourceBag& p_bag, TVkGpu& p_gpu )
     {
-        m_baseOverrideImage     = nullptr;
-        m_emissionOverrideImage = nullptr;
-
-        if ( !m_baseTextureOverride.empty() )
-        {
-            TBagAnimatedTextureRef opts = m_baseTextureOverride;
-            m_baseOverrideImage          = p_bag.resolveTexture( p_gpu, opts.m_path, opts );
-            if ( auto* anim = p_bag.findAnimatedTexture( m_baseOverrideImage ) ) anim->applyOpts( opts );
-        }
-        if ( !m_emissionTextureOverride.empty() )
-        {
-            TBagAnimatedTextureRef opts = m_emissionTextureOverride;
-            m_emissionOverrideImage      = p_bag.resolveTexture( p_gpu, opts.m_path, opts );
-            if ( auto* anim = p_bag.findAnimatedTexture( m_emissionOverrideImage ) ) anim->applyOpts( opts );
-        }
+        p_bag.bindTexture( p_gpu, m_baseOverrideImage, m_baseTextureOverride );
+        p_bag.bindTexture( p_gpu, m_emissionOverrideImage, m_emissionTextureOverride );
     }
 }  // namespace Tomos

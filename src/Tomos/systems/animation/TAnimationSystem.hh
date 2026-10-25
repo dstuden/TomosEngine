@@ -1,20 +1,23 @@
 #pragma once
 
 #include <glm/gtc/quaternion.hpp>
-#include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "Tomos/systems/TSystem.hh"
 #include "Tomos/systems/animation/TAnimatorComponent.hh"
 
 namespace Tomos
 {
+    class TAssetSystem;
     class TSceneNode;
 
     // Runs in update() before computeTransforms.
     class TAnimationSystem : public TTypedSystem<TAnimatorComponent>
     {
     public:
+        void setAssets( TAssetSystem* p_assets ) { m_assets = p_assets; }
+
         void componentCreated( TSceneNode& p_node, TComponent& p_component ) override;
         void componentDestroyed( TSceneNode& p_node, TComponent& p_component ) override;
 
@@ -32,8 +35,9 @@ namespace Tomos
         };
 
     private:
-        std::unordered_map<TAnimatorComponent*, TSceneNode*>     m_animators;
-        std::unordered_map<std::string, TJointPose>              m_fromPose;
-        std::unordered_map<std::string, TJointPose>              m_toPose;
+        TAssetSystem*                                        m_assets = nullptr;
+        std::unordered_map<TAnimatorComponent*, TSceneNode*> m_animators;
+        std::vector<TJointPose>                              m_fromPose;
+        std::vector<TJointPose>                              m_toPose;
     };
 }  // namespace Tomos

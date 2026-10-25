@@ -44,9 +44,12 @@ namespace Tomos
     {
         const uint32_t fi = p_ctx.m_frameIndex % g_kFrames;
 
+        // Editor scene-color: prior frame sampled (SHADER_READ). Swapchain: prior
+        // color write (+ acquire semaphore). Cover both before discarding.
         VkUtil::imageBarrier( p_cmd, p_ctx.m_outputImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                              VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                              VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT );
+                              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                              VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT );
 
         PostUtil::writeCombinedImage( m_device, m_sets[ fi ], 0, *p_ctx.m_hdr );
 

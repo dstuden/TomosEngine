@@ -127,7 +127,8 @@ namespace Tomos
         void integrateBodies( float p_dt );
         void collideAndResolve();
         void writeTransforms();
-        void finishOverlapFrame( const std::unordered_set<TOverlapKey, TOverlapKeyHash>& p_current );
+        // Consumes m_scratchOverlaps as the current frame's overlap set (swap into m_activeOverlaps).
+        void finishOverlapFrame();
         void emitOverlap( TColliderComponent& p_a, TSceneNode& p_nodeA, TColliderComponent& p_b, TSceneNode& p_nodeB, TOverlapPhase p_phase );
 
         [[nodiscard]] static TColliderComponent*  colliderOn( TSceneNode* p_node );
@@ -149,6 +150,15 @@ namespace Tomos
         static void resolveDynamicVsDynamic( TBodyEntry& p_a, const TColliderComponent& p_colA, const glm::vec3& p_scaleA, const glm::quat& p_rotA,
                                              TBodyEntry& p_b, const TColliderComponent& p_colB, const glm::vec3& p_scaleB, const glm::quat& p_rotB );
 
+        struct TOverlapEvent
+        {
+            TColliderComponent* m_a     = nullptr;
+            TSceneNode*         m_nodeA = nullptr;
+            TColliderComponent* m_b     = nullptr;
+            TSceneNode*         m_nodeB = nullptr;
+            TOverlapPhase       m_phase = TOverlapPhase::Stay;
+        };
+
         std::unordered_map<TRigidBodyComponent*, TBodyEntry>    m_bodies;
         std::unordered_map<TColliderComponent*, TColliderEntry> m_colliders;
         std::unordered_set<TOverlapKey, TOverlapKeyHash>        m_activeOverlaps;
@@ -156,6 +166,7 @@ namespace Tomos
         std::unordered_map<uint64_t, std::vector<int>>   m_scratchCells;
         std::unordered_set<uint64_t>                     m_scratchPairKeys;
         std::unordered_set<TOverlapKey, TOverlapKeyHash> m_scratchOverlaps;
+        std::vector<TOverlapEvent>                       m_scratchOverlapEvents;
         TOverlapListener                                 m_overlapListener;
         const TTime*                                     m_time = nullptr;
 

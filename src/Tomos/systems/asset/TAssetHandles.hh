@@ -27,13 +27,6 @@ namespace Tomos
         [[nodiscard]] bool empty() const { return m_assetName.empty(); }
     };
 
-    struct TBagTextureRef
-    {
-        std::string m_path;
-
-        [[nodiscard]] bool empty() const { return m_path.empty(); }
-    };
-
     // Path + playback options for GIF / animated WebP / video (and static textures via resolveTexture).
     struct TBagAnimatedTextureRef
     {

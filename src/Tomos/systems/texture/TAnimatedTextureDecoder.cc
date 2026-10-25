@@ -1,6 +1,5 @@
-#include "Tomos/util/image/TAnimatedTextureDecoder.hh"
+#include "Tomos/systems/texture/TAnimatedTextureDecoder.hh"
 
-#include <algorithm>
 #include <cctype>
 #include <mutex>
 #include <unordered_map>
@@ -9,7 +8,6 @@ extern "C"
 {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
-#include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 }
 
@@ -29,27 +27,85 @@ namespace Tomos
             return ext;
         }
 
-        std::mutex                                                                       g_cacheMutex;
-        std::unordered_map<std::string, std::weak_ptr<TAnimatedFrameCache>>              g_frameCaches;
+        std::mutex                                                          g_cacheMutex;
+        std::unordered_map<std::string, std::weak_ptr<TAnimatedFrameCache>> g_frameCaches;
 
-        bool openFormat( const std::string& p_resolved, AVFormatContext** p_fmt )
+        struct TOpenCodec
         {
-            if ( avformat_open_input( p_fmt, p_resolved.c_str(), nullptr, nullptr ) < 0 ) return false;
-            if ( avformat_find_stream_info( *p_fmt, nullptr ) < 0 )
-            {
-                avformat_close_input( p_fmt );
-                return false;
-            }
-            return true;
+            AVFormatContext* m_fmt      = nullptr;
+            AVCodecContext*  m_codecCtx = nullptr;
+            AVStream*        m_stream   = nullptr;
+            int              m_streamIdx = -1;
+            AVRational       m_frameRate{};
+            int              m_width  = 0;
+            int              m_height = 0;
+        };
+
+        void closeCodec( TOpenCodec& p_c )
+        {
+            if ( p_c.m_codecCtx != nullptr ) avcodec_free_context( &p_c.m_codecCtx );
+            if ( p_c.m_fmt != nullptr ) avformat_close_input( &p_c.m_fmt );
+            p_c = {};
         }
 
-        int findVideoStream( AVFormatContext* p_fmt )
+        // Shared format + decoder open used by frame-cache decode and TVideoDecoder.
+        bool openCodec( const std::string& p_resolved, TOpenCodec& p_out )
         {
-            for ( unsigned i = 0; i < p_fmt->nb_streams; ++i )
+            closeCodec( p_out );
+
+            if ( avformat_open_input( &p_out.m_fmt, p_resolved.c_str(), nullptr, nullptr ) < 0 ) return false;
+            if ( avformat_find_stream_info( p_out.m_fmt, nullptr ) < 0 )
             {
-                if ( p_fmt->streams[ i ]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO ) return static_cast<int>( i );
+                closeCodec( p_out );
+                return false;
             }
-            return -1;
+
+            for ( unsigned i = 0; i < p_out.m_fmt->nb_streams; ++i )
+            {
+                if ( p_out.m_fmt->streams[ i ]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO )
+                {
+                    p_out.m_streamIdx = static_cast<int>( i );
+                    break;
+                }
+            }
+            if ( p_out.m_streamIdx < 0 )
+            {
+                closeCodec( p_out );
+                return false;
+            }
+
+            p_out.m_stream       = p_out.m_fmt->streams[ p_out.m_streamIdx ];
+            const AVCodec* codec = avcodec_find_decoder( p_out.m_stream->codecpar->codec_id );
+            if ( codec == nullptr )
+            {
+                closeCodec( p_out );
+                return false;
+            }
+            p_out.m_codecCtx = avcodec_alloc_context3( codec );
+            if ( p_out.m_codecCtx == nullptr )
+            {
+                closeCodec( p_out );
+                return false;
+            }
+            if ( avcodec_parameters_to_context( p_out.m_codecCtx, p_out.m_stream->codecpar ) < 0
+                 || avcodec_open2( p_out.m_codecCtx, codec, nullptr ) < 0 )
+            {
+                closeCodec( p_out );
+                return false;
+            }
+
+            const int canvasW = p_out.m_codecCtx->width > 0 ? p_out.m_codecCtx->width : p_out.m_stream->codecpar->width;
+            const int canvasH = p_out.m_codecCtx->height > 0 ? p_out.m_codecCtx->height : p_out.m_stream->codecpar->height;
+            if ( canvasW <= 0 || canvasH <= 0 )
+            {
+                closeCodec( p_out );
+                return false;
+            }
+
+            p_out.m_width     = canvasW;
+            p_out.m_height    = canvasH;
+            p_out.m_frameRate = av_guess_frame_rate( p_out.m_fmt, p_out.m_stream, nullptr );
+            return true;
         }
 
         float frameDurationSeconds( AVStream* p_stream, const AVFrame* p_frame, AVRational p_frameRate )
@@ -103,86 +159,52 @@ namespace Tomos
     {
         const std::string resolved = TPath::resolveString( p_path );
 
-        AVFormatContext* fmt = nullptr;
-        if ( !openFormat( resolved, &fmt ) )
+        TOpenCodec codec{};
+        if ( !openCodec( resolved, codec ) )
         {
             TLOG_WARN() << "[TAnimatedTextureDecoder] Failed to open: " << p_path;
             return {};
         }
 
-        const int streamIdx = findVideoStream( fmt );
-        if ( streamIdx < 0 )
-        {
-            TLOG_WARN() << "[TAnimatedTextureDecoder] No video stream: " << p_path;
-            avformat_close_input( &fmt );
-            return {};
-        }
-
-        AVStream*           stream = fmt->streams[ streamIdx ];
-        const AVCodec*      codec  = avcodec_find_decoder( stream->codecpar->codec_id );
-        AVCodecContext*     codecCtx = avcodec_alloc_context3( codec );
-        if ( codec == nullptr || codecCtx == nullptr )
-        {
-            avformat_close_input( &fmt );
-            return {};
-        }
-        if ( avcodec_parameters_to_context( codecCtx, stream->codecpar ) < 0 || avcodec_open2( codecCtx, codec, nullptr ) < 0 )
-        {
-            avcodec_free_context( &codecCtx );
-            avformat_close_input( &fmt );
-            return {};
-        }
-
-        const int canvasW = codecCtx->width > 0 ? codecCtx->width : stream->codecpar->width;
-        const int canvasH = codecCtx->height > 0 ? codecCtx->height : stream->codecpar->height;
-        if ( canvasW <= 0 || canvasH <= 0 )
-        {
-            avcodec_free_context( &codecCtx );
-            avformat_close_input( &fmt );
-            return {};
-        }
-
-        auto cache           = std::make_shared<TAnimatedFrameCache>();
-        cache->m_width       = static_cast<uint32_t>( canvasW );
-        cache->m_height      = static_cast<uint32_t>( canvasH );
+        auto cache             = std::make_shared<TAnimatedFrameCache>();
+        cache->m_width         = static_cast<uint32_t>( codec.m_width );
+        cache->m_height        = static_cast<uint32_t>( codec.m_height );
         cache->m_totalDuration = 0.0f;
 
         AVPacket*   packet = av_packet_alloc();
         AVFrame*    frame  = av_frame_alloc();
         SwsContext* sws    = nullptr;
-        AVRational  fr     = av_guess_frame_rate( fmt, stream, nullptr );
 
-        while ( av_read_frame( fmt, packet ) >= 0 )
+        while ( av_read_frame( codec.m_fmt, packet ) >= 0 )
         {
-            if ( packet->stream_index != streamIdx )
+            if ( packet->stream_index != codec.m_streamIdx )
             {
                 av_packet_unref( packet );
                 continue;
             }
-            if ( avcodec_send_packet( codecCtx, packet ) < 0 )
+            if ( avcodec_send_packet( codec.m_codecCtx, packet ) < 0 )
             {
                 av_packet_unref( packet );
                 continue;
             }
             av_packet_unref( packet );
 
-            while ( avcodec_receive_frame( codecCtx, frame ) == 0 )
+            while ( avcodec_receive_frame( codec.m_codecCtx, frame ) == 0 )
             {
                 TAnimatedFrame out;
-                out.m_duration = frameDurationSeconds( stream, frame, fr );
-                if ( !scaleToRgba( sws, frame, canvasW, canvasH, out.m_rgba ) ) continue;
+                out.m_duration = frameDurationSeconds( codec.m_stream, frame, codec.m_frameRate );
+                if ( !scaleToRgba( sws, frame, codec.m_width, codec.m_height, out.m_rgba ) ) continue;
                 cache->m_totalDuration += out.m_duration;
                 cache->m_frames.push_back( std::move( out ) );
             }
         }
 
-        // Flush decoder.
-        avcodec_send_packet( codecCtx, nullptr );
-        while ( avcodec_receive_frame( codecCtx, frame ) == 0 )
+        avcodec_send_packet( codec.m_codecCtx, nullptr );
+        while ( avcodec_receive_frame( codec.m_codecCtx, frame ) == 0 )
         {
             TAnimatedFrame out;
-            out.m_duration = frameDurationSeconds( stream, frame, fr );
-            if ( scaleToRgba( sws, frame, canvasW, canvasH, out.m_rgba ) )
+            out.m_duration = frameDurationSeconds( codec.m_stream, frame, codec.m_frameRate );
+            if ( scaleToRgba( sws, frame, codec.m_width, codec.m_height, out.m_rgba ) )
             {
                 cache->m_totalDuration += out.m_duration;
                 cache->m_frames.push_back( std::move( out ) );
@@ -192,8 +214,7 @@ namespace Tomos
         if ( sws != nullptr ) sws_freeContext( sws );
         av_frame_free( &frame );
         av_packet_free( &packet );
-        avcodec_free_context( &codecCtx );
-        avformat_close_input( &fmt );
+        closeCodec( codec );
 
         if ( cache->m_frames.empty() )
         {
@@ -228,11 +249,11 @@ namespace Tomos
 
     struct TVideoDecoder::TImpl
     {
-        AVFormatContext* m_fmt      = nullptr;
-        AVCodecContext*  m_codecCtx = nullptr;
-        SwsContext*      m_sws      = nullptr;
-        AVPacket*        m_packet   = nullptr;
-        AVFrame*         m_frame    = nullptr;
+        AVFormatContext* m_fmt       = nullptr;
+        AVCodecContext*  m_codecCtx  = nullptr;
+        SwsContext*      m_sws       = nullptr;
+        AVPacket*        m_packet    = nullptr;
+        AVFrame*         m_frame     = nullptr;
         int              m_streamIdx = -1;
         AVRational       m_frameRate{};
         bool             m_eof = false;
@@ -268,50 +289,29 @@ namespace Tomos
         close();
 
         const std::string resolved = TPath::resolveString( p_path );
-        auto              impl     = std::make_unique<TImpl>();
-
-        if ( !openFormat( resolved, &impl->m_fmt ) )
+        TOpenCodec        codec{};
+        if ( !openCodec( resolved, codec ) )
         {
             TLOG_WARN() << "[TVideoDecoder] Failed to open: " << p_path;
             return false;
         }
 
-        impl->m_streamIdx = findVideoStream( impl->m_fmt );
-        if ( impl->m_streamIdx < 0 )
-        {
-            TLOG_WARN() << "[TVideoDecoder] No video stream: " << p_path;
-            avformat_close_input( &impl->m_fmt );
-            return false;
-        }
-
-        AVStream*      stream = impl->m_fmt->streams[ impl->m_streamIdx ];
-        const AVCodec* codec  = avcodec_find_decoder( stream->codecpar->codec_id );
-        impl->m_codecCtx      = avcodec_alloc_context3( codec );
-        if ( codec == nullptr || impl->m_codecCtx == nullptr )
-        {
-            avformat_close_input( &impl->m_fmt );
-            return false;
-        }
-        if ( avcodec_parameters_to_context( impl->m_codecCtx, stream->codecpar ) < 0 || avcodec_open2( impl->m_codecCtx, codec, nullptr ) < 0 )
-        {
-            avcodec_free_context( &impl->m_codecCtx );
-            avformat_close_input( &impl->m_fmt );
-            return false;
-        }
-
-        m_width  = static_cast<uint32_t>( std::max( 1, impl->m_codecCtx->width ) );
-        m_height = static_cast<uint32_t>( std::max( 1, impl->m_codecCtx->height ) );
-        if ( m_width == 0 || m_height == 0 )
-        {
-            m_width  = static_cast<uint32_t>( std::max( 1, stream->codecpar->width ) );
-            m_height = static_cast<uint32_t>( std::max( 1, stream->codecpar->height ) );
-        }
-
+        auto impl         = std::make_unique<TImpl>();
+        impl->m_fmt       = codec.m_fmt;
+        impl->m_codecCtx  = codec.m_codecCtx;
+        impl->m_streamIdx = codec.m_streamIdx;
+        impl->m_frameRate = codec.m_frameRate;
         impl->m_packet    = av_packet_alloc();
         impl->m_frame     = av_frame_alloc();
-        impl->m_frameRate = av_guess_frame_rate( impl->m_fmt, stream, nullptr );
         impl->m_eof       = false;
-        m_impl            = std::move( impl );
+
+        // Ownership transferred into TImpl; do not closeCodec.
+        codec.m_fmt      = nullptr;
+        codec.m_codecCtx = nullptr;
+
+        m_width  = static_cast<uint32_t>( codec.m_width );
+        m_height = static_cast<uint32_t>( codec.m_height );
+        m_impl   = std::move( impl );
         return true;
     }
 
@@ -345,7 +345,6 @@ namespace Tomos
 
         for ( ;; )
         {
-            // Drain decoder first.
             const int recv = avcodec_receive_frame( m_impl->m_codecCtx, m_impl->m_frame );
             if ( recv == 0 )
             {

@@ -1,5 +1,8 @@
 #include "TLogger.hh"
 
+#include <chrono>
+#include <ctime>
+#include <iomanip>
 #include <source_location>
 
 namespace Tomos
@@ -10,83 +13,57 @@ namespace Tomos
         return instance;
     }
 
-    void TLogger::flushCurrentLocked()
+    void TLogger::emitLine( TLogLevel p_level, const std::source_location p_location, std::string p_message )
     {
-        if ( !m_entryOpen ) return;
+        // Timestamp outside the lock — localtime_r is thread-safe; avoid holding mutex for I/O prep.
+        const std::string timestamp = getTimestamp();
+        const std::string prefix    = getPrefix( p_level, timestamp );
+        const char*       function  = p_location.function_name();
+
+        TLogger&                    instance = getInstance();
+        std::lock_guard<std::mutex> lock( instance.m_mutex );
+
+        std::cout << "\033[0m\n" << prefix << ' ' << function << ": " << p_message << std::flush;
+
         TLogEntry entry;
-        entry.m_level    = m_entryLevel;
-        entry.m_time     = m_entryTime;
-        entry.m_function = m_entryFunction;
-        entry.m_message  = m_currentMessage;
-        m_ring.push_back( std::move( entry ) );
-        while ( m_ring.size() > g_kRingCapacity ) m_ring.pop_front();
-        m_currentMessage.clear();
-        m_entryOpen = false;
+        entry.m_level    = p_level;
+        entry.m_time     = timestamp;
+        entry.m_function = function;
+        entry.m_message  = std::move( p_message );
+        instance.m_ring.push_back( std::move( entry ) );
+        while ( instance.m_ring.size() > g_kRingCapacity ) instance.m_ring.pop_front();
     }
 
-    TLogger& TLogger::operator<<( ManipFn p_manip )
+    std::string TLogger::getPrefix( TLogLevel p_level, const std::string& p_timestamp )
     {
-        std::lock_guard<std::mutex> lock( m_mutex );
-        p_manip( std::cout );
-        if ( p_manip == static_cast<ManipFn>( std::endl ) ) flushCurrentLocked();
-        return *this;
-    }
-
-    void TLogger::beginEntry( TLogLevel p_level, const std::source_location p_location )
-    {
-        std::cout << "\033[0m";
-
-        TLogger&                    instance = getInstance();
-        std::lock_guard<std::mutex> lock( instance.m_mutex );
-        instance.flushCurrentLocked();
-        instance.setLogLevel( p_level );
-        instance.m_entryLevel    = p_level;
-        instance.m_entryTime     = instance.getTimestamp();
-        instance.m_entryFunction = p_location.function_name();
-        instance.m_currentMessage.clear();
-        instance.m_entryOpen = true;
-        std::cout << std::endl << instance.getPrefix() << " " << p_location.function_name() << ": ";
-    }
-
-    void TLogger::endEntry()
-    {
-        TLogger&                    instance = getInstance();
-        std::lock_guard<std::mutex> lock( instance.m_mutex );
-        instance.flushCurrentLocked();
-    }
-
-    void TLogger::setLogLevel( TLogLevel p_level ) { m_currentLevel = p_level; }
-
-    std::string TLogger::getPrefix()
-    {
-        std::string prefix = getTimestamp();
-        switch ( m_currentLevel )
+        switch ( p_level )
         {
             case TLogLevel::DEBUG:
-                return "\033[32m" + prefix + "[DEBUG] ";
+                return "\033[32m" + p_timestamp + "[DEBUG] ";
             case TLogLevel::INFO:
-                return "\033[36m" + prefix + "[INFO]  ";
+                return "\033[36m" + p_timestamp + "[INFO]  ";
             case TLogLevel::WARN:
-                return "\033[33m" + prefix + "[WARN]  ";
+                return "\033[33m" + p_timestamp + "[WARN]  ";
             case TLogLevel::ERROR:
-                return "\033[31m" + prefix + "[ERROR] ";
+                return "\033[31m" + p_timestamp + "[ERROR] ";
             default:
                 break;
         }
 
-        return prefix;
+        return p_timestamp;
     }
 
     std::string TLogger::getTimestamp()
     {
-        auto now      = std::chrono::system_clock::now();
-        auto timeTNow = std::chrono::system_clock::to_time_t( now );
-        auto ms       = std::chrono::duration_cast<std::chrono::milliseconds>( now.time_since_epoch() ) % 1000;
+        const auto now      = std::chrono::system_clock::now();
+        const auto timeTNow = std::chrono::system_clock::to_time_t( now );
+        const auto ms       = std::chrono::duration_cast<std::chrono::milliseconds>( now.time_since_epoch() ) % 1000;
 
-        std::tm localTm = *std::localtime( &timeTNow );
+        std::tm localTm{};
+        localtime_r( &timeTNow, &localTm );
 
         std::ostringstream oss;
-        oss << "[" << std::put_time( &localTm, "%Y-%m-%d %H:%M:%S" ) << "." << std::setfill( '0' ) << std::setw( 3 ) << ms.count() << "] ";
+        oss << '[' << std::put_time( &localTm, "%Y-%m-%d %H:%M:%S" ) << '.' << std::setfill( '0' ) << std::setw( 3 ) << ms.count() << "] ";
         return oss.str();
     }
 
@@ -94,7 +71,6 @@ namespace Tomos
     {
         TLogger&                    instance = getInstance();
         std::lock_guard<std::mutex> lock( instance.m_mutex );
-        instance.flushCurrentLocked();
         return { instance.m_ring.begin(), instance.m_ring.end() };
     }
 
@@ -103,7 +79,5 @@ namespace Tomos
         TLogger&                    instance = getInstance();
         std::lock_guard<std::mutex> lock( instance.m_mutex );
         instance.m_ring.clear();
-        instance.m_currentMessage.clear();
-        instance.m_entryOpen = false;
     }
 }  // namespace Tomos

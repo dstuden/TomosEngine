@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <imgui.h>
+#include <memory>
 #include <string>
 
 #include "Tomos/core/app/TApplication.hh"
@@ -18,13 +19,23 @@ namespace Tomos
         Scale     = 2,
     };
 
+    // Shared status cell so async onComplete can weak_ptr it and no-op if the editor is gone.
+    struct TEditorStatusToken
+    {
+        std::string m_text;
+    };
+
     struct TSceneEditorContext
     {
         TScene*            m_scene      = nullptr;
         TSceneResourceBag* m_bag        = nullptr;
         uint64_t           m_selectedId = 0;
         std::string        m_scenePath;
-        std::string        m_status;
+        std::shared_ptr<TEditorStatusToken> m_statusToken = std::make_shared<TEditorStatusToken>();
+
+        void setStatus( std::string p_msg ) { m_statusToken->m_text = std::move( p_msg ); }
+        [[nodiscard]] const std::string& status() const { return m_statusToken->m_text; }
+        [[nodiscard]] std::weak_ptr<TEditorStatusToken> statusWeak() const { return m_statusToken; }
 
         bool m_showHierarchy = true;
         bool m_showInspector = true;

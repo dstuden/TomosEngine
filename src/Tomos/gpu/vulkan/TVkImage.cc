@@ -38,8 +38,8 @@ namespace Tomos
     }
 
     TVkImage::TVkImage( VkDevice p_device, VkPhysicalDevice p_physDevice, const TVkImageDesc& p_desc ) :
-        m_device( p_device ), m_vkFormat( toVkFormat( p_desc.m_format ) ), m_width( p_desc.m_width ), m_height( p_desc.m_height ), m_layers( p_desc.m_layers ),
-        m_mipLevels( std::max( 1u, p_desc.m_mipLevels ) )
+        m_device( p_device ), m_vkFormat( toVkFormat( p_desc.m_format ) ), m_imgFormat( p_desc.m_format ), m_width( p_desc.m_width ),
+        m_height( p_desc.m_height ), m_layers( p_desc.m_layers ), m_mipLevels( std::max( 1u, p_desc.m_mipLevels ) )
     {
         const bool isDepth = ( p_desc.m_format == TImgFormat::D32Float || p_desc.m_format == TImgFormat::D24UnormS8Uint );
 
@@ -143,8 +143,8 @@ namespace Tomos
 
     TVkImage::TVkImage( TVkImage&& p_other ) noexcept :
         m_device( p_other.m_device ), m_image( p_other.m_image ), m_memory( p_other.m_memory ), m_view( p_other.m_view ), m_sampler( p_other.m_sampler ),
-        m_vkFormat( p_other.m_vkFormat ), m_width( p_other.m_width ), m_height( p_other.m_height ), m_layers( p_other.m_layers ),
-        m_mipLevels( p_other.m_mipLevels )
+        m_vkFormat( p_other.m_vkFormat ), m_imgFormat( p_other.m_imgFormat ), m_width( p_other.m_width ), m_height( p_other.m_height ),
+        m_layers( p_other.m_layers ), m_mipLevels( p_other.m_mipLevels )
     {
         p_other.m_device    = VK_NULL_HANDLE;
         p_other.m_image     = VK_NULL_HANDLE;

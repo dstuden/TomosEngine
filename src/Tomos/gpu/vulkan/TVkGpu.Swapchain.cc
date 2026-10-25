@@ -292,6 +292,13 @@ namespace Tomos
         }
         else
         {
+            // Per-FIF sceneColor: always resolve the current write target.
+            if ( m_renderer != nullptr && m_renderer->sceneColorReady() )
+            {
+                const TVkImage& sc = m_renderer->sceneColor( m_frameIndex );
+                dest.m_image       = sc.handle();
+                dest.m_view        = sc.view();
+            }
             dest.m_extent = m_renderExtent;
         }
         return dest;
@@ -301,14 +308,16 @@ namespace Tomos
     {
         if ( m_renderer == nullptr || !m_renderer->sceneColorReady() ) return {};
 
-        return TRenderDestination::offscreen( m_renderer->sceneColor().handle(), m_renderer->sceneColorView(), m_renderExtent, m_swapFormat );
+        // Write target for the current FIF slot (ImGui samples lastCompleted via sceneColorView).
+        const TVkImage& sc = m_renderer->sceneColor( m_frameIndex );
+        return TRenderDestination::offscreen( sc.handle(), sc.view(), m_renderExtent, m_swapFormat );
     }
 
     void TVkGpu::updateOffscreenDestination()
     {
         if ( m_renderDestination.m_targetsSwapchain ) return;
         const TRenderDestination next = makeSceneColorDestination();
-        if ( next.m_view == VK_NULL_HANDLE || next.m_view == m_renderDestination.m_view ) return;
+        if ( next.m_view == VK_NULL_HANDLE ) return;
         m_renderDestination.m_image = next.m_image;
         m_renderDestination.m_view  = next.m_view;
     }

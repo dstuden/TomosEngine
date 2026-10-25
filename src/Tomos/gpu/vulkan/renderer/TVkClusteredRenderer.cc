@@ -1,5 +1,6 @@
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
 
+#include <array>
 #include <stdexcept>
 #include <vector>
 
@@ -8,7 +9,6 @@
 #include "Tomos/gpu/vulkan/TVkUtil.hh"
 #include "Tomos/gpu/vulkan/post/TPostBloom.hh"
 #include "Tomos/gpu/vulkan/post/TPostFog.hh"
-#include "Tomos/gpu/vulkan/post/TPostSAO.hh"
 #include "Tomos/gpu/vulkan/post/TPostTonemap.hh"
 
 namespace Tomos
@@ -55,30 +55,58 @@ namespace Tomos
         vkDestroyDescriptorSetLayout( device, m_particleSimLayout, nullptr );
         vkDestroyDescriptorSetLayout( device, m_particleDrawLayout, nullptr );
 
-        for ( VkImageView view : m_shadowLayerViews )
-            if ( view != VK_NULL_HANDLE ) vkDestroyImageView( device, view, nullptr );
-
-        m_particleBuf         = TVkBuffer{};
-        m_freeListBuf         = TVkBuffer{};
-        m_drawIndexBuf        = TVkBuffer{};
-        m_particleCounters    = TVkBuffer{};
-        m_texBucketBuf        = TVkBuffer{};
-        m_compactDrawIndexBuf = TVkBuffer{};
-        m_texDrawCmdBuf       = TVkBuffer{};
-        for ( auto& frame : m_frames )
+        for ( uint32_t fi = 0; fi < g_kFramesInFlight; ++fi )
         {
-            frame.m_lightGrid      = TVkBuffer{};
-            frame.m_lightIndices   = TVkBuffer{};
-            frame.m_counter        = TVkBuffer{};
-            frame.m_emitterBuf     = TVkBuffer{};
-            frame.m_particleSimUBO = TVkBuffer{};
+            for ( VkImageView view : m_shadowLayerViews[ fi ] )
+                if ( view != VK_NULL_HANDLE ) vkDestroyImageView( device, view, nullptr );
         }
 
-        m_depth      = TVkImage{};
-        m_hdrA       = TVkImage{};
-        m_hdrB       = TVkImage{};
-        m_sceneColor = TVkImage{};
-        m_shadowMaps = TVkImage{};
+        for ( auto& frame : m_frames )
+        {
+            frame.m_lightGrid           = TVkBuffer{};
+            frame.m_lightIndices        = TVkBuffer{};
+            frame.m_counter             = TVkBuffer{};
+            frame.m_emitterBuf          = TVkBuffer{};
+            frame.m_particleSimUBO      = TVkBuffer{};
+            frame.m_particleBuf         = TVkBuffer{};
+            frame.m_freeListBuf         = TVkBuffer{};
+            frame.m_drawIndexBuf        = TVkBuffer{};
+            frame.m_particleCounters    = TVkBuffer{};
+            frame.m_texBucketBuf        = TVkBuffer{};
+            frame.m_compactDrawIndexBuf = TVkBuffer{};
+            frame.m_texDrawCmdBuf       = TVkBuffer{};
+        }
+
+        for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
+        {
+            m_depth[ i ]      = TVkImage{};
+            m_hdrA[ i ]       = TVkImage{};
+            m_hdrB[ i ]       = TVkImage{};
+            m_sceneColor[ i ] = TVkImage{};
+            m_shadowMaps[ i ] = TVkImage{};
+        }
+    }
+
+    VkImageView TVkClusteredRenderer::sceneColorView() const
+    {
+        const TVkImage& img = m_sceneColor[ m_gpu.lastCompletedFrameIndex() % g_kFramesInFlight ];
+        return img.valid() ? img.view() : VK_NULL_HANDLE;
+    }
+
+    VkSampler TVkClusteredRenderer::sceneColorSampler() const
+    {
+        const TVkImage& img = m_sceneColor[ m_gpu.lastCompletedFrameIndex() % g_kFramesInFlight ];
+        return img.valid() ? img.sampler() : VK_NULL_HANDLE;
+    }
+
+    TVkImage& TVkClusteredRenderer::sceneColor( uint32_t p_frameIndex )
+    {
+        return m_sceneColor[ p_frameIndex % g_kFramesInFlight ];
+    }
+
+    const TVkImage& TVkClusteredRenderer::sceneColor( uint32_t p_frameIndex ) const
+    {
+        return m_sceneColor[ p_frameIndex % g_kFramesInFlight ];
     }
 
     TPostContext TVkClusteredRenderer::makePostContext()
@@ -86,9 +114,9 @@ namespace Tomos
         TPostContext ctx{};
         ctx.m_gpu          = &m_gpu;
         ctx.m_extent       = m_renderExtent;
-        ctx.m_hdr          = &m_hdrA;
-        ctx.m_hdrOther     = &m_hdrB;
-        ctx.m_depth        = &m_depth;
+        ctx.m_hdr          = &m_hdrA[ 0 ];
+        ctx.m_hdrOther     = &m_hdrB[ 0 ];
+        ctx.m_depth        = &m_depth[ 0 ];
         ctx.m_outputFormat = m_gpu.swapFormat();
         return ctx;
     }
@@ -113,9 +141,9 @@ namespace Tomos
     void TVkClusteredRenderer::onRenderExtentChanged( VkExtent2D p_extent )
     {
         if ( p_extent.width == 0 || p_extent.height == 0 ) return;
-        // Skip no-op recreates (would still destroy/rebuild images and invalidate ImGui tex).
-        // Compare against actual image size — callers may have already updated m_renderExtent.
-        if ( m_sceneColor.valid() && m_hdrA.valid() && m_depth.valid() && m_sceneColor.width() == p_extent.width && m_sceneColor.height() == p_extent.height )
+        // No-op if size unchanged — recreate would invalidate ImGui's sceneColor bind.
+        if ( m_sceneColor[ 0 ].valid() && m_hdrA[ 0 ].valid() && m_depth[ 0 ].valid() && m_sceneColor[ 0 ].width() == p_extent.width &&
+             m_sceneColor[ 0 ].height() == p_extent.height )
         {
             m_renderExtent = p_extent;
             return;
@@ -132,8 +160,6 @@ namespace Tomos
 
     void TVkClusteredRenderer::initPostStack()
     {
-        // Fixed legal order: SAO → fog → bloom → tonemap (tonemap always last).
-        m_post.add( std::make_unique<TPostSAO>() );
         m_post.add( std::make_unique<TPostFog>() );
         m_post.add( std::make_unique<TPostBloom>() );
         m_post.add( std::make_unique<TPostTonemap>() );
@@ -162,11 +188,14 @@ namespace Tomos
     {
         const VkExtent2D extent = m_renderExtent;
 
-        m_depth = TVkImage{};
-        m_depth = TVkImage( m_gpu.device(), m_gpu.physDevice(),
-                            { extent.width, extent.height, 1, 1, TImgFormat::D32Float, TImgUsage::DepthAttachment | TImgUsage::Sampled, TTexFilter::Nearest,
-                              TTexAddr::Clamp,
-                              /*sampled=*/true, /*shadow=*/false } );
+        for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
+        {
+            if ( m_depth[ i ].valid() ) m_gpu.retire( std::move( m_depth[ i ] ) );
+            m_depth[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(),
+                                     { extent.width, extent.height, 1, 1, TImgFormat::D32Float, TImgUsage::DepthAttachment | TImgUsage::Sampled,
+                                       TTexFilter::Nearest, TTexAddr::Clamp,
+                                       /*sampled=*/true, /*shadow=*/false } );
+        }
     }
 
     void TVkClusteredRenderer::createHdr()
@@ -175,10 +204,13 @@ namespace Tomos
 
         const TVkImageDesc desc{ extent.width,       extent.height,   1,    1,    TImgFormat::RGBA16Float, TImgUsage::ColorAttachment | TImgUsage::Sampled,
                                  TTexFilter::Linear, TTexAddr::Clamp, true, false };
-        m_hdrA = TVkImage{};
-        m_hdrB = TVkImage{};
-        m_hdrA = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
-        m_hdrB = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
+        for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
+        {
+            if ( m_hdrA[ i ].valid() ) m_gpu.retire( std::move( m_hdrA[ i ] ) );
+            if ( m_hdrB[ i ].valid() ) m_gpu.retire( std::move( m_hdrB[ i ] ) );
+            m_hdrA[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
+            m_hdrB[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
+        }
     }
 
     void TVkClusteredRenderer::createSceneColor()
@@ -187,32 +219,50 @@ namespace Tomos
         const TVkImageDesc desc{
                 extent.width,       extent.height,   1,    1,    imgFormatFromVk( m_gpu.swapFormat() ), TImgUsage::ColorAttachment | TImgUsage::Sampled,
                 TTexFilter::Linear, TTexAddr::Clamp, true, false };
-        m_sceneColor = TVkImage{};
-        m_sceneColor = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
+        for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
+        {
+            if ( m_sceneColor[ i ].valid() ) m_gpu.retire( std::move( m_sceneColor[ i ] ) );
+            m_sceneColor[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
+        }
         ++m_sceneColorGeneration;
     }
 
     void TVkClusteredRenderer::createShadowResources()
     {
-        m_shadowMaps = TVkImage( m_gpu.device(), m_gpu.physDevice(),
-                                 { g_kShadowMapSize, g_kShadowMapSize, g_kMaxShadowMaps, 1, TImgFormat::D32Float,
-                                   TImgUsage::DepthAttachment | TImgUsage::Sampled, TTexFilter::Linear, TTexAddr::Clamp, /*sampled=*/true, /*shadow=*/true } );
-
-        for ( uint32_t i = 0; i < g_kMaxShadowMaps; ++i )
+        const VkDevice device = m_gpu.device();
+        for ( uint32_t fi = 0; fi < g_kFramesInFlight; ++fi )
         {
-            VkImageViewCreateInfo viewInfo{};
-            viewInfo.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            viewInfo.image                           = m_shadowMaps.handle();
-            viewInfo.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
-            viewInfo.format                          = VK_FORMAT_D32_SFLOAT;
-            viewInfo.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_DEPTH_BIT;
-            viewInfo.subresourceRange.baseMipLevel   = 0;
-            viewInfo.subresourceRange.levelCount     = 1;
-            viewInfo.subresourceRange.baseArrayLayer = i;
-            viewInfo.subresourceRange.layerCount     = 1;
+            for ( VkImageView& view : m_shadowLayerViews[ fi ] )
+            {
+                if ( view != VK_NULL_HANDLE )
+                {
+                    vkDestroyImageView( device, view, nullptr );
+                    view = VK_NULL_HANDLE;
+                }
+            }
+            if ( m_shadowMaps[ fi ].valid() ) m_gpu.retire( std::move( m_shadowMaps[ fi ] ) );
 
-            if ( vkCreateImageView( m_gpu.device(), &viewInfo, nullptr, &m_shadowLayerViews[ i ] ) != VK_SUCCESS )
-                throw std::runtime_error( "[TVkClusteredRenderer] Failed to create shadow layer view" );
+            m_shadowMaps[ fi ] = TVkImage( device, m_gpu.physDevice(),
+                                           { g_kShadowMapSize, g_kShadowMapSize, g_kMaxShadowMaps, 1, TImgFormat::D32Float,
+                                             TImgUsage::DepthAttachment | TImgUsage::Sampled, TTexFilter::Linear, TTexAddr::Clamp,
+                                             /*sampled=*/true, /*shadow=*/true } );
+
+            for ( uint32_t i = 0; i < g_kMaxShadowMaps; ++i )
+            {
+                VkImageViewCreateInfo viewInfo{};
+                viewInfo.sType                           = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                viewInfo.image                           = m_shadowMaps[ fi ].handle();
+                viewInfo.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
+                viewInfo.format                          = VK_FORMAT_D32_SFLOAT;
+                viewInfo.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_DEPTH_BIT;
+                viewInfo.subresourceRange.baseMipLevel   = 0;
+                viewInfo.subresourceRange.levelCount     = 1;
+                viewInfo.subresourceRange.baseArrayLayer = i;
+                viewInfo.subresourceRange.layerCount     = 1;
+
+                if ( vkCreateImageView( device, &viewInfo, nullptr, &m_shadowLayerViews[ fi ][ i ] ) != VK_SUCCESS )
+                    throw std::runtime_error( "[TVkClusteredRenderer] Failed to create shadow layer view" );
+            }
         }
     }
 
@@ -277,51 +327,32 @@ namespace Tomos
         } );
     }
 
-    void TVkClusteredRenderer::createParticleResources()
-    {
-        const VkDevice         device     = m_gpu.device();
-        const VkPhysicalDevice physDevice = m_gpu.physDevice();
-
-        m_particleBuf      = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( TParticleData ), TBufUsage::Storage );
-        m_freeListBuf      = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( uint32_t ), TBufUsage::Storage );
-        m_drawIndexBuf     = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( uint32_t ), TBufUsage::Storage );
-        m_particleCounters = TVkBuffer( device, physDevice, sizeof( TParticleCounters ), TBufUsage::Storage | TBufUsage::Indirect | TBufUsage::CopyDst );
-
-        // Counts are cleared with vkCmdFillBuffer each frame, hence CopyDst.
-        m_texBucketBuf        = TVkBuffer( device, physDevice, sizeof( TParticleTexBuckets ), TBufUsage::Storage | TBufUsage::CopyDst );
-        m_compactDrawIndexBuf = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( uint32_t ), TBufUsage::Storage );
-        m_texDrawCmdBuf       = TVkBuffer( device, physDevice, g_kMaxParticleTextures * sizeof( TParticleTexDrawCmd ),
-                                           TBufUsage::Storage | TBufUsage::Indirect | TBufUsage::CopyDst );
-
-        std::vector<uint32_t> freeList( g_kMaxParticles );
-        for ( uint32_t i = 0; i < g_kMaxParticles; ++i ) freeList[ i ] = i;
-        m_freeListBuf.upload( freeList.data(), 0, freeList.size() * sizeof( uint32_t ) );
-
-        std::vector<TParticleData> zeros( g_kMaxParticles );
-        m_particleBuf.upload( zeros.data(), 0, zeros.size() * sizeof( TParticleData ) );
-
-        TParticleCounters counters{};
-        counters.m_freeCount     = g_kMaxParticles;
-        counters.m_aliveCount    = 0;
-        counters.m_vertexCount   = 6;
-        counters.m_instanceCount = 0;
-        m_particleCounters.upload( &counters, 0, sizeof( counters ) );
-
-        const TParticleTexBuckets buckets{};
-        m_texBucketBuf.upload( &buckets, 0, sizeof( buckets ) );
-
-        std::array<TParticleTexDrawCmd, g_kMaxParticleTextures> texCmds{};
-        m_texDrawCmdBuf.upload( texCmds.data(), 0, texCmds.size() * sizeof( TParticleTexDrawCmd ) );
-
-        m_particlesInitialized = true;
-    }
+    void TVkClusteredRenderer::createParticleResources() {}
 
     void TVkClusteredRenderer::createFrameResources()
     {
         const VkDevice         device     = m_gpu.device();
         const VkPhysicalDevice physDevice = m_gpu.physDevice();
 
+        // Particle FIF ring: CopySrc|CopyDst required for prev→curr carry.
+        constexpr TBufUsage kParticleState = TBufUsage::Storage | TBufUsage::CopySrc | TBufUsage::CopyDst;
+
+        std::vector<uint32_t> freeList( g_kMaxParticles );
+        for ( uint32_t i = 0; i < g_kMaxParticles; ++i ) freeList[ i ] = i;
+
+        std::vector<TParticleData> zeros( g_kMaxParticles );
+
+        TParticleCounters counters{};
+        counters.m_freeCount     = g_kMaxParticles;
+        counters.m_aliveCount    = 0;
+        counters.m_vertexCount   = 6;
+        counters.m_instanceCount = 0;
+
+        const TParticleTexBuckets                               buckets{};
+        std::array<TParticleTexDrawCmd, g_kMaxParticleTextures> texCmds{};
+
         m_frames.resize( g_kFramesInFlight );
+        m_gpu.beginUploadBatch();
         for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
         {
             TFrameResources& frame    = m_frames[ i ];
@@ -329,9 +360,25 @@ namespace Tomos
 
             frame.m_lightGrid      = TVkBuffer( device, physDevice, g_kClusterCount * sizeof( TLightCell ), TBufUsage::Storage );
             frame.m_lightIndices   = TVkBuffer( device, physDevice, g_kClusterCount * g_kMaxLightsPerCluster * sizeof( uint32_t ), TBufUsage::Storage );
-            frame.m_counter        = TVkBuffer( device, physDevice, sizeof( uint32_t ), TBufUsage::Storage );
-            frame.m_emitterBuf     = TVkBuffer( device, physDevice, g_kMaxEmitters * sizeof( TEmitterData ), TBufUsage::Storage );
+            frame.m_counter        = TVkBuffer( device, physDevice, sizeof( uint32_t ), TBufUsage::Storage | TBufUsage::CopyDst );
+            frame.m_emitterBuf     = TVkBuffer( device, physDevice, g_kMaxEmitters * sizeof( TEmitterData ), TBufUsage::Storage | TBufUsage::HostVisible );
             frame.m_particleSimUBO = TVkBuffer( device, physDevice, sizeof( TParticleSimUBO ), TBufUsage::Uniform );
+
+            frame.m_particleBuf         = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( TParticleData ), kParticleState );
+            frame.m_freeListBuf         = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( uint32_t ), kParticleState );
+            frame.m_drawIndexBuf        = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( uint32_t ), TBufUsage::Storage );
+            frame.m_particleCounters    = TVkBuffer( device, physDevice, sizeof( TParticleCounters ),
+                                                     TBufUsage::Storage | TBufUsage::Indirect | TBufUsage::CopySrc | TBufUsage::CopyDst );
+            frame.m_texBucketBuf        = TVkBuffer( device, physDevice, sizeof( TParticleTexBuckets ), TBufUsage::Storage | TBufUsage::CopyDst );
+            frame.m_compactDrawIndexBuf = TVkBuffer( device, physDevice, g_kMaxParticles * sizeof( uint32_t ), TBufUsage::Storage );
+            frame.m_texDrawCmdBuf       = TVkBuffer( device, physDevice, g_kMaxParticleTextures * sizeof( TParticleTexDrawCmd ),
+                                                     TBufUsage::Storage | TBufUsage::Indirect | TBufUsage::CopyDst );
+
+            m_gpu.uploadBuffer( frame.m_freeListBuf, freeList.data(), freeList.size() * sizeof( uint32_t ) );
+            m_gpu.uploadBuffer( frame.m_particleBuf, zeros.data(), zeros.size() * sizeof( TParticleData ) );
+            m_gpu.uploadBuffer( frame.m_particleCounters, &counters, sizeof( counters ) );
+            m_gpu.uploadBuffer( frame.m_texBucketBuf, &buckets, sizeof( buckets ) );
+            m_gpu.uploadBuffer( frame.m_texDrawCmdBuf, texCmds.data(), texCmds.size() * sizeof( TParticleTexDrawCmd ) );
 
             const VkDescriptorSetLayout layouts[] = { m_sceneLayout, m_cullLayout, m_spriteSetLayout, m_particleSimLayout, m_particleDrawLayout };
             VkDescriptorSet             sets[ 5 ]{};
@@ -358,17 +405,17 @@ namespace Tomos
             VkDescriptorBufferInfo cntB{ frame.m_counter.handle(), 0, frame.m_counter.size() };
             VkDescriptorBufferInfo sprB{ gpuFrame.m_spriteBuf.handle(), 0, gpuFrame.m_spriteBuf.size() };
             VkDescriptorBufferInfo boneB{ gpuFrame.m_boneBuf.handle(), 0, gpuFrame.m_boneBuf.size() };
-            VkDescriptorImageInfo  shadowI{ m_shadowMaps.sampler(), m_shadowMaps.view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkDescriptorImageInfo  shadowI{ m_shadowMaps[ i ].sampler(), m_shadowMaps[ i ].view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
             VkDescriptorBufferInfo simUboB{ frame.m_particleSimUBO.handle(), 0, sizeof( TParticleSimUBO ) };
-            VkDescriptorBufferInfo partB{ m_particleBuf.handle(), 0, m_particleBuf.size() };
-            VkDescriptorBufferInfo freeB{ m_freeListBuf.handle(), 0, m_freeListBuf.size() };
-            VkDescriptorBufferInfo pcntB{ m_particleCounters.handle(), 0, m_particleCounters.size() };
-            VkDescriptorBufferInfo drawB{ m_drawIndexBuf.handle(), 0, m_drawIndexBuf.size() };
+            VkDescriptorBufferInfo partB{ frame.m_particleBuf.handle(), 0, frame.m_particleBuf.size() };
+            VkDescriptorBufferInfo freeB{ frame.m_freeListBuf.handle(), 0, frame.m_freeListBuf.size() };
+            VkDescriptorBufferInfo pcntB{ frame.m_particleCounters.handle(), 0, frame.m_particleCounters.size() };
+            VkDescriptorBufferInfo drawB{ frame.m_drawIndexBuf.handle(), 0, frame.m_drawIndexBuf.size() };
             VkDescriptorBufferInfo emitB{ frame.m_emitterBuf.handle(), 0, frame.m_emitterBuf.size() };
-            VkDescriptorBufferInfo bucketB{ m_texBucketBuf.handle(), 0, m_texBucketBuf.size() };
-            VkDescriptorBufferInfo compactB{ m_compactDrawIndexBuf.handle(), 0, m_compactDrawIndexBuf.size() };
-            VkDescriptorBufferInfo texCmdB{ m_texDrawCmdBuf.handle(), 0, m_texDrawCmdBuf.size() };
+            VkDescriptorBufferInfo bucketB{ frame.m_texBucketBuf.handle(), 0, frame.m_texBucketBuf.size() };
+            VkDescriptorBufferInfo compactB{ frame.m_compactDrawIndexBuf.handle(), 0, frame.m_compactDrawIndexBuf.size() };
+            VkDescriptorBufferInfo texCmdB{ frame.m_texDrawCmdBuf.handle(), 0, frame.m_texDrawCmdBuf.size() };
 
             const std::array<VkWriteDescriptorSet, 27> writes{ {
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &sceneB,
@@ -418,5 +465,6 @@ namespace Tomos
             } };
             vkUpdateDescriptorSets( device, static_cast<uint32_t>( writes.size() ), writes.data(), 0, nullptr );
         }
+        m_gpu.endUploadBatch();
     }
 }  // namespace Tomos

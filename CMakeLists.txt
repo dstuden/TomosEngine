@@ -122,6 +122,7 @@ add_library(Tomos STATIC
 	# Asset system
 	src/Tomos/systems/asset/TAssetHandles.hh
 	src/Tomos/systems/asset/TAssetSystem.hh
+	src/Tomos/systems/asset/TAssetSystem.cc
 	src/Tomos/systems/asset/TAssetLoadQueue.hh
 	src/Tomos/systems/asset/TAssetLoadQueue.cc
 	src/Tomos/core/ecs/TECS.hh
@@ -146,11 +147,11 @@ add_library(Tomos STATIC
 	src/Tomos/systems/asset/TGltfLoader.cc
 	src/Tomos/util/image/TImageLoad.hh
 	src/Tomos/util/image/TImageLoad.cc
-	src/Tomos/util/image/TAnimatedTextureDecoder.hh
-	src/Tomos/util/image/TAnimatedTextureDecoder.cc
-	src/Tomos/util/image/TAnimatedTexture.hh
-	src/Tomos/util/image/TAnimatedTexture.cc
-	# Animated texture system
+	# Animated textures (GPU + decode — live under systems/texture)
+	src/Tomos/systems/texture/TAnimatedTextureDecoder.hh
+	src/Tomos/systems/texture/TAnimatedTextureDecoder.cc
+	src/Tomos/systems/texture/TAnimatedTexture.hh
+	src/Tomos/systems/texture/TAnimatedTexture.cc
 	src/Tomos/systems/texture/TAnimatedTextureSystem.hh
 	src/Tomos/systems/texture/TAnimatedTextureSystem.cc
 	# GPU
@@ -189,8 +190,6 @@ add_library(Tomos STATIC
 	src/Tomos/gpu/vulkan/post/TPostFog.cc
 	src/Tomos/gpu/vulkan/post/TPostBloom.hh
 	src/Tomos/gpu/vulkan/post/TPostBloom.cc
-	src/Tomos/gpu/vulkan/post/TPostSAO.hh
-	src/Tomos/gpu/vulkan/post/TPostSAO.cc
 	src/Tomos/util/math/TFrustum.hh
 	src/Tomos/util/math/TProjection.hh
 	# UI
@@ -307,11 +306,6 @@ set(TOMOS_ENGINE_GLSL
 	${TOMOS_SHADER_SRC_DIR}/bloom_downsample.frag
 	${TOMOS_SHADER_SRC_DIR}/bloom_upsample.frag
 	${TOMOS_SHADER_SRC_DIR}/bloom_composite.frag
-	${TOMOS_SHADER_SRC_DIR}/sao_linearize.frag
-	${TOMOS_SHADER_SRC_DIR}/sao_sample.frag
-	${TOMOS_SHADER_SRC_DIR}/sao_blur.frag
-	${TOMOS_SHADER_SRC_DIR}/sao_temporal.frag
-	${TOMOS_SHADER_SRC_DIR}/sao_compose.frag
 )
 
 tomos_compile_shaders(TomosShaders

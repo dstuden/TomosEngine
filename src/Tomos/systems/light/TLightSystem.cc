@@ -1,7 +1,9 @@
 #include "Tomos/systems/light/TLightSystem.hh"
 
+#include <algorithm>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <utility>
 
 #include "Tomos/core/scene/TSceneNode.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
@@ -9,6 +11,8 @@
 #include "Tomos/util/logger/TLogger.hh"
 #include "Tomos/util/math/TPointShadow.hh"
 #include "Tomos/util/math/TProjection.hh"
+#include "Tomos/util/memory/TArenaAllocator.hh"
+#include "Tomos/util/memory/TFrameAllocator.hh"
 
 namespace Tomos
 {
@@ -31,7 +35,16 @@ namespace Tomos
         bool     truncatedLights  = false;
         bool     truncatedShadows = false;
 
-        for ( const auto& [ lc, node ] : m_lights )
+        // Stable order so light/shadow slot caps do not shuffle across runs.
+        using TLightEntry = std::pair<TLightComponent*, TSceneNode*>;
+        TArena&                   arena = TFrameAllocator::get().arena();
+        TArenaVector<TLightEntry> ordered{ TArenaAllocator<TLightEntry>( arena ) };
+        ordered.reserve( m_lights.size() );
+        for ( const auto& entry : m_lights ) ordered.push_back( entry );
+        std::sort( ordered.begin(), ordered.end(),
+                   []( const TLightEntry& p_a, const TLightEntry& p_b ) { return p_a.second->m_id < p_b.second->m_id; } );
+
+        for ( const auto& [ lc, node ] : ordered )
         {
             if ( lc->m_intensity <= 0.0f || glm::dot( lc->m_color, lc->m_color ) <= 0.0f ) continue;
 

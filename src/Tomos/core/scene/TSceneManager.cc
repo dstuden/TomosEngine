@@ -1,6 +1,8 @@
 #include "TSceneManager.hh"
 
+#include "Tomos/core/app/TApplication.hh"
 #include "Tomos/core/layers/TSceneLayer.hh"
+#include "Tomos/gpu/vulkan/TVkGpu.hh"
 
 namespace Tomos
 {
@@ -14,7 +16,13 @@ namespace Tomos
     {
         if ( !m_switchToScene ) return;
 
+        // Align with serializer: idle, destroy components (releaseTexture) while the
+        // bag is still alive, then retire bag images. Avoids dangling borrows between
+        // bag.clear and clearLevel.
+        TVkGpu* gpu = TApplication::get().gpu();
+        if ( gpu != nullptr ) gpu->waitIdle();
         m_scene->clearLevel();
+        m_scene->resources().clear( gpu );
         m_scene         = m_switchToScene();
         m_switchToScene = nullptr;
         // Same path as TSceneLayer::onAttach — switched scenes need ECS systems.
@@ -26,8 +34,10 @@ namespace Tomos
     {
         m_switchToScene = nullptr;
         if ( m_scene == nullptr ) return;
+
+        TVkGpu* gpu = TApplication::get().gpu();
         m_scene->clearLevel();
-        m_scene->resources().clear();
+        m_scene->resources().clear( gpu );
         // Drop ECS (mesh override materials, etc.) before TVkGpu teardown.
         m_scene.reset();
     }

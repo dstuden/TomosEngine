@@ -7,7 +7,7 @@ namespace Tomos
     std::string TEvent::toString() const
     {
         std::stringstream ss;
-        ss << getName() << " ( " << static_cast<int>( m_type ) << " )";
+        ss << getName() << " ( " << static_cast<int>( getEventType() ) << " )";
         return ss.str();
     }
 

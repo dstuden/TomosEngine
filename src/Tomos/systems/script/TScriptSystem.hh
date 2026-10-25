@@ -18,6 +18,10 @@ namespace Tomos
         void lateUpdate( float p_dt ) override;
 
     private:
+        void runPhase( void ( TScript::*p_fn )( float ), float p_dt );
+
         std::vector<TScriptComponent*> m_order;
+        // Capacity-retained snapshot for mid-phase destroy (no per-frame heap).
+        std::vector<TScriptComponent*> m_phaseScratch;
     };
 }  // namespace Tomos

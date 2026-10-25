@@ -3,12 +3,52 @@
 #include <array>
 #include <stdexcept>
 
+#include "Tomos/gpu/vulkan/TVkGpu.hh"
+#include "Tomos/util/logger/TLogger.hh"
+
 namespace Tomos
 {
+    static_assert( g_kMaterialFramesInFlight == g_kFramesInFlight, "material FIF must match GPU FIF" );
+
+    void TVkMaterial::retireInto( TVkGpu& p_gpu )
+    {
+        for ( VkDescriptorSet& set : m_descriptorSets )
+        {
+            if ( set != VK_NULL_HANDLE )
+            {
+                p_gpu.retire( set );
+                set = VK_NULL_HANDLE;
+            }
+        }
+        for ( TVkBuffer& buf : m_uniformBuffers )
+        {
+            if ( buf.valid() ) p_gpu.retire( std::move( buf ) );
+        }
+        m_uploadedMask = 0;
+        m_device       = VK_NULL_HANDLE;
+        m_pool         = VK_NULL_HANDLE;
+    }
+
+    TVkMaterial::~TVkMaterial()
+    {
+        for ( VkDescriptorSet& set : m_descriptorSets )
+        {
+            if ( set != VK_NULL_HANDLE && m_device != VK_NULL_HANDLE && m_pool != VK_NULL_HANDLE )
+            {
+                TLOG_WARN() << "[TVkMaterial] Destroying live descriptor set without retireInto — "
+                               "safe only after waitIdle";
+                vkFreeDescriptorSets( m_device, m_pool, 1, &set );
+            }
+            set = VK_NULL_HANDLE;
+        }
+        m_device = VK_NULL_HANDLE;
+        m_pool   = VK_NULL_HANDLE;
+    }
+
     TVkMaterial::TVkMaterial( VkDevice p_device, VkPhysicalDevice p_physDevice, VkDescriptorPool p_pool, VkDescriptorSetLayout p_layout,
                               const TVkMaterialDesc& p_desc ) :
-        m_device( p_device ), m_uniformBuffer( p_device, p_physDevice, sizeof( TMaterialUBO ), TBufUsage::Uniform ), m_hasNormalMap( p_desc.m_hasNormalMap ),
-        m_doubleSided( p_desc.m_doubleSided ), m_alphaMode( p_desc.m_alphaMode ), m_technique( p_desc.m_technique )
+        m_device( p_device ), m_pool( p_pool ), m_hasNormalMap( p_desc.m_hasNormalMap ), m_doubleSided( p_desc.m_doubleSided ),
+        m_alphaMode( p_desc.m_alphaMode ), m_technique( p_desc.m_technique )
     {
         m_ubo.m_baseFactor     = p_desc.m_baseColorFactor;
         m_ubo.m_emissionFactor = p_desc.m_emissionFactor;
@@ -26,15 +66,6 @@ namespace Tomos
         m_emissionTexture = p_desc.m_emissionTexture;
         m_normalTexture   = p_desc.m_normalTexture;
 
-        VkDescriptorSetAllocateInfo allocInfo{};
-        allocInfo.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool     = p_pool;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts        = &p_layout;
-
-        if ( vkAllocateDescriptorSets( m_device, &allocInfo, &m_descriptorSet ) != VK_SUCCESS )
-            throw std::runtime_error( "[TVkMaterial] Failed to allocate descriptor set" );
-
         // Combined-image-samplers must never be VK_NULL_HANDLE.
         if ( p_desc.m_baseTexture == nullptr ) throw std::runtime_error( "[TVkMaterial] m_baseTexture is required (use gpu.defaultTexture())" );
 
@@ -48,33 +79,68 @@ namespace Tomos
             return info;
         };
 
-        VkDescriptorBufferInfo bufInfo{};
-        bufInfo.buffer = m_uniformBuffer.handle();
-        bufInfo.offset = 0;
-        bufInfo.range  = sizeof( TMaterialUBO );
-
         VkDescriptorImageInfo baseInfo = imgInfo( p_desc.m_baseTexture );
         VkDescriptorImageInfo mrInfo   = imgInfo( p_desc.m_metRghTexture );
         VkDescriptorImageInfo emsInfo  = imgInfo( p_desc.m_emissionTexture );
         VkDescriptorImageInfo normInfo = imgInfo( p_desc.m_normalTexture );
 
-        std::array<VkWriteDescriptorSet, 5> writes{};
+        std::array<VkDescriptorSetLayout, g_kMaterialFramesInFlight> layouts{};
+        layouts.fill( p_layout );
 
-        writes[ 0 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_descriptorSet, 0,      0, 1,
-                        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,      nullptr, &bufInfo,        nullptr };
-        writes[ 1 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,   m_descriptorSet, 1,      0, 1,
-                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &baseInfo, nullptr,         nullptr };
-        writes[ 2 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, m_descriptorSet, 2,      0, 1,
-                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mrInfo, nullptr,         nullptr };
-        writes[ 3 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,  m_descriptorSet, 3,      0, 1,
-                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &emsInfo, nullptr,         nullptr };
-        writes[ 4 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,   m_descriptorSet, 4,      0, 1,
-                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &normInfo, nullptr,         nullptr };
+        VkDescriptorSetAllocateInfo allocInfo{};
+        allocInfo.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocInfo.descriptorPool     = p_pool;
+        allocInfo.descriptorSetCount = g_kMaterialFramesInFlight;
+        allocInfo.pSetLayouts        = layouts.data();
 
-        vkUpdateDescriptorSets( m_device, static_cast<uint32_t>( writes.size() ), writes.data(), 0, nullptr );
+        if ( vkAllocateDescriptorSets( m_device, &allocInfo, m_descriptorSets.data() ) != VK_SUCCESS )
+            throw std::runtime_error( "[TVkMaterial] Failed to allocate descriptor sets" );
 
-        push();
+        for ( uint32_t i = 0; i < g_kMaterialFramesInFlight; ++i )
+        {
+            m_uniformBuffers[ i ] = TVkBuffer( p_device, p_physDevice, sizeof( TMaterialUBO ), TBufUsage::Uniform );
+
+            VkDescriptorBufferInfo bufInfo{};
+            bufInfo.buffer = m_uniformBuffers[ i ].handle();
+            bufInfo.offset = 0;
+            bufInfo.range  = sizeof( TMaterialUBO );
+
+            std::array<VkWriteDescriptorSet, 5> writes{};
+            writes[ 0 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_descriptorSets[ i ], 0,      0, 1,
+                            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,      nullptr, &bufInfo,              nullptr };
+            writes[ 1 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,   m_descriptorSets[ i ], 1,      0, 1,
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &baseInfo, nullptr,               nullptr };
+            writes[ 2 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr, m_descriptorSets[ i ], 2,      0, 1,
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mrInfo, nullptr,               nullptr };
+            writes[ 3 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,  m_descriptorSets[ i ], 3,      0, 1,
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &emsInfo, nullptr,               nullptr };
+            writes[ 4 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,   m_descriptorSets[ i ], 4,      0, 1,
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &normInfo, nullptr,               nullptr };
+
+            vkUpdateDescriptorSets( m_device, static_cast<uint32_t>( writes.size() ), writes.data(), 0, nullptr );
+        }
+
+        // Seed every slot so the first bind does not see uninitialized UBO memory.
+        for ( uint32_t i = 0; i < g_kMaterialFramesInFlight; ++i ) uploadSlot( i );
+        m_uploadedMask = ( 1u << g_kMaterialFramesInFlight ) - 1u;
     }
 
-    void TVkMaterial::push() { m_uniformBuffer.upload( &m_ubo, 0, sizeof( TMaterialUBO ) ); }
+    void TVkMaterial::push() { m_uploadedMask = 0; }
+
+    void TVkMaterial::uploadSlot( uint32_t p_slot ) const
+    {
+        m_uniformBuffers[ p_slot ].upload( &m_ubo, 0, sizeof( TMaterialUBO ) );
+    }
+
+    VkDescriptorSet TVkMaterial::descriptorSet( uint32_t p_frameIndex ) const
+    {
+        const uint32_t slot = p_frameIndex % g_kMaterialFramesInFlight;
+        const uint32_t bit  = 1u << slot;
+        if ( ( m_uploadedMask & bit ) == 0 )
+        {
+            uploadSlot( slot );
+            m_uploadedMask |= bit;
+        }
+        return m_descriptorSets[ slot ];
+    }
 }  // namespace Tomos

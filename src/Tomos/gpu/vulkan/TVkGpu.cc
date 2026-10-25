@@ -3,6 +3,8 @@
 
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <set>
 #include <stdexcept>
@@ -13,6 +15,15 @@
 
 namespace Tomos
 {
+    namespace
+    {
+        std::atomic<uint64_t> g_validationErrorCount{ 0 };
+    }  // namespace
+
+    uint64_t TVkGpu::validationErrorCount() { return g_validationErrorCount.load( std::memory_order_relaxed ); }
+
+    void TVkGpu::resetValidationErrorCount() { g_validationErrorCount.store( 0, std::memory_order_relaxed ); }
+
     TVkGpu::TVkGpu( GLFWwindow* p_window, bool p_validation ) : m_window( p_window ), m_validation( p_validation )
     {
         createInstance();
@@ -80,9 +91,58 @@ namespace Tomos
         return props.limits.timestampPeriod;
     }
 
+    void TVkGpu::waitIdle()
+    {
+        if ( m_device != VK_NULL_HANDLE ) vkDeviceWaitIdle( m_device );
+        flushRetire();
+    }
+
+    uint32_t TVkGpu::retireSlotIndex() const
+    {
+        if ( m_frameOpen ) return m_frameIndex;
+        return ( m_frameIndex + g_kFramesInFlight - 1 ) % g_kFramesInFlight;
+    }
+
+    void TVkGpu::retire( TVkBuffer&& p_buffer )
+    {
+        if ( !p_buffer.valid() ) return;
+        m_retireSlots[ retireSlotIndex() ].m_buffers.push_back( std::move( p_buffer ) );
+    }
+
+    void TVkGpu::retire( TVkImage&& p_image )
+    {
+        if ( !p_image.valid() ) return;
+        if ( m_renderer ) m_renderer->forgetTexture( &p_image );
+        m_retireSlots[ retireSlotIndex() ].m_images.push_back( std::move( p_image ) );
+    }
+
+    void TVkGpu::retire( VkDescriptorSet p_set )
+    {
+        if ( p_set == VK_NULL_HANDLE ) return;
+        m_retireSlots[ retireSlotIndex() ].m_sets.push_back( p_set );
+    }
+
+    void TVkGpu::drainRetireSlot( uint32_t p_index )
+    {
+        TVkRetireSlot& slot = m_retireSlots[ p_index ];
+        for ( VkDescriptorSet set : slot.m_sets )
+        {
+            if ( set != VK_NULL_HANDLE && m_descPool != VK_NULL_HANDLE ) vkFreeDescriptorSets( m_device, m_descPool, 1, &set );
+        }
+        slot.m_sets.clear();
+        slot.m_buffers.clear();
+        slot.m_images.clear();
+    }
+
+    void TVkGpu::flushRetire()
+    {
+        for ( uint32_t i = 0; i < g_kFramesInFlight; ++i ) drainRetireSlot( i );
+    }
+
     TVkGpu::~TVkGpu()
     {
         if ( m_device != VK_NULL_HANDLE ) vkDeviceWaitIdle( m_device );
+        flushRetire();
 
         // Drop upload staging first — buffers may host-unmap during destruction.
         if ( m_batchOpen ) endUploadBatch();
@@ -136,15 +196,14 @@ namespace Tomos
 
         vkWaitForFences( m_device, 1, &frame.m_fence, VK_TRUE, UINT64_MAX );
 
+        // Previous use of this frame slot is done — safe to destroy retired objects.
+        drainRetireSlot( m_frameIndex );
+
         // Apply deferred swapchain / render-extent changes after the prior frame
         // has finished (fence waited) and before acquire / recording.
         flushPendingResizes();
 
         const VkResult result = vkAcquireNextImageKHR( m_device, m_swapchain, UINT64_MAX, frame.m_imgReady, VK_NULL_HANDLE, &m_imageIndex );
-        // OUT_OF_DATE: acquire failed — semaphore is NOT signaled. Rebuild and skip.
-        // SUBOPTIMAL: image WAS acquired and semaphore WILL signal — must continue
-        // this frame (or wait on the semaphore). Never rebuild+return here or the
-        // next acquire hangs ("Semaphore must not have any pending operations").
         if ( result == VK_ERROR_OUT_OF_DATE_KHR )
         {
             m_swapchainDirty = true;
@@ -187,19 +246,37 @@ namespace Tomos
 
         vkEndCommandBuffer( frame.m_cmd );
 
-        const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        std::array<VkSemaphore, 1 + g_kFramesInFlight>          waitSems{};
+        std::array<VkPipelineStageFlags, 1 + g_kFramesInFlight> waitStages{};
+        uint32_t                                                waitCount = 0;
+
+        waitSems[ waitCount ]   = frame.m_imgReady;
+        waitStages[ waitCount ] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        ++waitCount;
+
+        for ( auto& slot : m_uploadSlots )
+        {
+            if ( !slot.m_semSignaled ) continue;
+            waitSems[ waitCount ]   = slot.m_signal;
+            // Transfers may feed vertex/index/uniform/storage/sampled consumers.
+            waitStages[ waitCount ] = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                      | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            ++waitCount;
+        }
 
         VkSubmitInfo submitInfo{};
         submitInfo.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submitInfo.waitSemaphoreCount   = 1;
-        submitInfo.pWaitSemaphores      = &frame.m_imgReady;
-        submitInfo.pWaitDstStageMask    = &waitStage;
+        submitInfo.waitSemaphoreCount   = waitCount;
+        submitInfo.pWaitSemaphores      = waitSems.data();
+        submitInfo.pWaitDstStageMask    = waitStages.data();
         submitInfo.commandBufferCount   = 1;
         submitInfo.pCommandBuffers      = &frame.m_cmd;
         submitInfo.signalSemaphoreCount = 1;
         submitInfo.pSignalSemaphores    = &m_renderDoneSems[ m_imageIndex ];
 
         vkQueueSubmit( m_graphicsQueue, 1, &submitInfo, frame.m_fence );
+
+        for ( auto& slot : m_uploadSlots ) slot.m_semSignaled = false;
 
         VkPresentInfoKHR presentInfo{};
         presentInfo.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -215,7 +292,8 @@ namespace Tomos
         if ( result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR ) m_swapchainDirty = true;
 
         m_frameIndex = ( m_frameIndex + 1 ) % g_kFramesInFlight;
-        m_frameOpen  = false;
+        ++m_frameNumber;
+        m_frameOpen = false;
     }
 
     void TVkGpu::createInstance()
@@ -228,9 +306,19 @@ namespace Tomos
         const char** glfwExts     = glfwGetRequiredInstanceExtensions( &glfwExtCount );
 
         std::vector<const char*> extensions( glfwExts, glfwExts + glfwExtCount );
-        if ( m_validation ) extensions.push_back( VK_EXT_DEBUG_UTILS_EXTENSION_NAME );
+        if ( m_validation )
+        {
+            extensions.push_back( VK_EXT_DEBUG_UTILS_EXTENSION_NAME );
+            extensions.push_back( VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME );
+        }
 
         const char* validationLayer = "VK_LAYER_KHRONOS_validation";
+
+        const VkValidationFeatureEnableEXT syncEnable = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+        VkValidationFeaturesEXT            validationFeatures{};
+        validationFeatures.sType                          = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+        validationFeatures.enabledValidationFeatureCount  = 1;
+        validationFeatures.pEnabledValidationFeatures     = &syncEnable;
 
         VkInstanceCreateInfo createInfo{};
         createInfo.sType                   = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -242,6 +330,7 @@ namespace Tomos
         {
             createInfo.enabledLayerCount   = 1;
             createInfo.ppEnabledLayerNames = &validationLayer;
+            createInfo.pNext               = &validationFeatures;
         }
 
         if ( vkCreateInstance( &createInfo, nullptr, &m_instance ) != VK_SUCCESS ) throw std::runtime_error( "[TVkGpu] Failed to create VkInstance" );
@@ -408,10 +497,11 @@ namespace Tomos
             fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
             vkCreateFence( m_device, &fenceInfo, nullptr, &frame.m_fence );
 
-            frame.m_instanceBuf = TVkBuffer( m_device, m_physDevice, g_kMaxInstances * sizeof( TInstanceData ), TBufUsage::Storage );
-            frame.m_lightBuf    = TVkBuffer( m_device, m_physDevice, g_kMaxLights * sizeof( TLightData ), TBufUsage::Storage );
-            frame.m_spriteBuf   = TVkBuffer( m_device, m_physDevice, g_kMaxSprites * sizeof( TSpriteData ), TBufUsage::Storage );
-            frame.m_boneBuf     = TVkBuffer( m_device, m_physDevice, g_kMaxBonesPerFrame * sizeof( glm::mat4 ), TBufUsage::Storage );
+            constexpr TBufUsage kCpuStorage = TBufUsage::Storage | TBufUsage::HostVisible;
+            frame.m_instanceBuf             = TVkBuffer( m_device, m_physDevice, g_kMaxInstances * sizeof( TInstanceData ), kCpuStorage );
+            frame.m_lightBuf                = TVkBuffer( m_device, m_physDevice, g_kMaxLights * sizeof( TLightData ), kCpuStorage );
+            frame.m_spriteBuf               = TVkBuffer( m_device, m_physDevice, g_kMaxSprites * sizeof( TSpriteData ), kCpuStorage );
+            frame.m_boneBuf                 = TVkBuffer( m_device, m_physDevice, g_kMaxBonesPerFrame * sizeof( glm::mat4 ), kCpuStorage );
             frame.m_sceneUBO    = TVkBuffer( m_device, m_physDevice, sizeof( TSceneUBO ), TBufUsage::Uniform );
         }
     }
@@ -419,15 +509,15 @@ namespace Tomos
     void TVkGpu::createDescriptorPool()
     {
         const std::array<VkDescriptorPoolSize, 3> sizes{ {
-                { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1024 },
-                { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256 },
-                { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096 },
+                { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096 },
+                { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 512 },
+                { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192 },
         } };
 
         VkDescriptorPoolCreateInfo poolInfo{};
         poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         poolInfo.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-        poolInfo.maxSets       = 2048;
+        poolInfo.maxSets       = 8192;
         poolInfo.poolSizeCount = static_cast<uint32_t>( sizes.size() );
         poolInfo.pPoolSizes    = sizes.data();
 
@@ -462,7 +552,10 @@ namespace Tomos
                                                           const VkDebugUtilsMessengerCallbackDataEXT* p_data, void* )
     {
         if ( p_severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT )
+        {
+            g_validationErrorCount.fetch_add( 1, std::memory_order_relaxed );
             fprintf( stderr, "[Vulkan ERROR] %s\n", p_data->pMessage );
+        }
         else
             fprintf( stderr, "[Vulkan WARN]  %s\n", p_data->pMessage );
         return VK_FALSE;

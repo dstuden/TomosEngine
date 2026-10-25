@@ -76,4 +76,15 @@ namespace Tomos
         }
         return true;
     }
+
+    // Signed-distance sphere test (planes point inward; outside any plane ⇒ culled).
+    inline bool sphereIntersectsFrustum( const glm::vec3& p_center, float p_radius, const glm::vec4 p_planes[ 6 ] )
+    {
+        for ( int i = 0; i < 6; ++i )
+        {
+            const glm::vec4& pl = p_planes[ i ];
+            if ( glm::dot( glm::vec3( pl ), p_center ) + pl.w < -p_radius ) return false;
+        }
+        return true;
+    }
 }  // namespace Tomos

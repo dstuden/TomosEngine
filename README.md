@@ -9,9 +9,9 @@ while still being powerful and flexible. The engine is still in development.
 frame flow, and recipes (scenes, materials, shaders, lights, sprites, UI, post effects,
 frustum culling).
 
-Current rendering path: **clustered forward** (shadows → light cull → GGX) into HDR,
-then **world sprites** and **GPU additive particles**, then a **post stack**
-(SAO / fog / bloom / tonemap), plus GPU-skinned meshes and ImGui overlays.
+Current rendering path: **clustered forward** (shadows → light cull → GGX + world
+sprites) into HDR, then **GPU additive particles**, then a **post stack** (fog /
+bloom / tonemap), plus GPU-skinned meshes and ImGui overlays.
 
 ---
 
@@ -23,7 +23,7 @@ MacOS as well.
 **Already in tree:** scene graph + ECS, scripts (`TScript`), input events / action maps,
 clustered forward rendering, shadows (dir/spot/point cubemap), GPU skinning, world sprites, GPU additive
 particles, ImGui overlays, scene editor (hierarchy / inspector / JSON / asset browser), post stack
-(SAO / fog / bloom / tonemap), spatial audio (`TAudioComponent`), fixed-timestep physics
+(fog / bloom / tonemap), spatial audio (`TAudioComponent`), fixed-timestep physics
 (`TPhysicsSystem` + rigid body / collider / triggers), engine config (`tomos.json` via
 `TConfigManager`), scene switching (`TSceneManager`), texture mipmaps,
 animated textures (GIF / WebP / video via FFmpeg).

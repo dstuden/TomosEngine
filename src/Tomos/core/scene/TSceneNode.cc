@@ -51,6 +51,8 @@ namespace Tomos
     {
         if ( p_child == nullptr || p_child == this ) return;
         if ( p_child->m_parent == this ) return;
+        // Same cycle guard as reparent: cannot parent an ancestor under this node.
+        if ( isDescendantOf( p_child ) ) return;
 
         if ( p_child->m_parent != nullptr ) p_child->m_parent->removeChild( p_child );
 
@@ -74,24 +76,29 @@ namespace Tomos
 
     void TSceneNode::clearChildren()
     {
-        if ( m_store != nullptr )
-        {
-            std::vector<TSceneNode*> kids = m_children;
-            m_children.clear();
-            for ( TSceneNode* child : kids )
-            {
-                if ( child != nullptr && child->m_handle.valid() )
-                    m_store->destroyNode( child->m_handle );
-                else if ( child != nullptr )
-                {
-                    child->m_parent = nullptr;
-                    child->detachComponents();
-                }
-            }
-            return;
-        }
+        if ( m_children.empty() ) return;
 
-        while ( !m_children.empty() ) removeChild( m_children.back() );
+        std::vector<TSceneNode*> kids = std::move( m_children );
+        m_children.clear();
+
+        // destroyNode already bumps topology; only bump for the detach-only path.
+        bool needBump = false;
+        for ( TSceneNode* child : kids )
+        {
+            if ( child == nullptr ) continue;
+            TLevelStore* store = child->m_store != nullptr ? child->m_store : m_store;
+            if ( store != nullptr && child->m_handle.valid() )
+            {
+                store->destroyNode( child->m_handle );
+            }
+            else
+            {
+                child->m_parent = nullptr;
+                child->detachComponents();
+                needBump = true;
+            }
+        }
+        if ( needBump && m_store != nullptr ) m_store->bumpTopology();
     }
 
     bool TSceneNode::isDescendantOf( const TSceneNode* p_ancestor ) const

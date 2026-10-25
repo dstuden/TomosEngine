@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "Tomos/gpu/TGpuEnums.hh"
 #include "Tomos/gpu/TRenderLimits.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/gpu/vulkan/TVkUtil.hh"
@@ -12,6 +13,17 @@
 
 namespace Tomos
 {
+    namespace
+    {
+        constexpr size_t g_kStagingRingSize = 4u * 1024u * 1024u;  // 4 MiB fixed per slot
+        constexpr size_t g_kStagingAlign = 16u;
+
+        size_t alignUp( size_t p_value, size_t p_align )
+        {
+            return ( p_value + p_align - 1u ) & ~( p_align - 1u );
+        }
+    }  // namespace
+
     void TVkGpu::createUploadRing()
     {
         VkCommandBufferAllocateInfo allocInfo{};
@@ -20,7 +32,8 @@ namespace Tomos
         allocInfo.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocInfo.commandBufferCount = 1;
 
-        VkFenceCreateInfo fenceInfo{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        VkFenceCreateInfo     fenceInfo{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        VkSemaphoreCreateInfo semInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
 
         for ( auto& slot : m_uploadSlots )
         {
@@ -28,6 +41,11 @@ namespace Tomos
                 throw std::runtime_error( "[TVkGpu] Failed to allocate upload command buffer" );
             if ( vkCreateFence( m_device, &fenceInfo, nullptr, &slot.m_fence ) != VK_SUCCESS )
                 throw std::runtime_error( "[TVkGpu] Failed to create upload fence" );
+            if ( vkCreateSemaphore( m_device, &semInfo, nullptr, &slot.m_signal ) != VK_SUCCESS )
+                throw std::runtime_error( "[TVkGpu] Failed to create upload semaphore" );
+            slot.m_ring         = TVkBuffer( m_device, m_physDevice, g_kStagingRingSize, TBufUsage::CopySrc | TBufUsage::Staging );
+            slot.m_bump         = 0;
+            slot.m_semSignaled  = false;
         }
     }
 
@@ -36,11 +54,16 @@ namespace Tomos
         for ( auto& slot : m_uploadSlots )
         {
             if ( slot.m_inFlight && slot.m_fence != VK_NULL_HANDLE ) vkWaitForFences( m_device, 1, &slot.m_fence, VK_TRUE, UINT64_MAX );
-            slot.m_staging.clear();
-            slot.m_inFlight = false;
+            slot.m_overflow.clear();
+            slot.m_ring         = {};
+            slot.m_bump         = 0;
+            slot.m_inFlight     = false;
+            slot.m_semSignaled  = false;
             if ( slot.m_fence != VK_NULL_HANDLE ) vkDestroyFence( m_device, slot.m_fence, nullptr );
             slot.m_fence = VK_NULL_HANDLE;
-            slot.m_cmd   = VK_NULL_HANDLE;  // freed with m_uploadPool
+            if ( slot.m_signal != VK_NULL_HANDLE ) vkDestroySemaphore( m_device, slot.m_signal, nullptr );
+            slot.m_signal = VK_NULL_HANDLE;
+            slot.m_cmd    = VK_NULL_HANDLE;  // freed with m_uploadPool
         }
     }
 
@@ -52,16 +75,44 @@ namespace Tomos
             p_slot.m_inFlight = false;
         }
         vkResetFences( m_device, 1, &p_slot.m_fence );
-        p_slot.m_staging.clear();
+        p_slot.m_overflow.clear();
+        p_slot.m_bump = 0;
     }
 
     void TVkGpu::reclaimUploadSlots()
     {
         for ( auto& slot : m_uploadSlots )
         {
-            if ( !slot.m_inFlight || slot.m_staging.empty() ) continue;
-            if ( vkGetFenceStatus( m_device, slot.m_fence ) == VK_SUCCESS ) slot.m_staging.clear();
+            if ( !slot.m_inFlight || slot.m_overflow.empty() ) continue;
+            if ( vkGetFenceStatus( m_device, slot.m_fence ) == VK_SUCCESS ) slot.m_overflow.clear();
         }
+    }
+
+    std::pair<VkBuffer, VkDeviceSize> TVkGpu::writeStaging( const void* p_data, size_t p_size )
+    {
+        if ( p_data == nullptr ) throw std::runtime_error( "[TVkGpu] writeStaging: data is null" );
+        if ( p_size == 0 ) throw std::runtime_error( "[TVkGpu] writeStaging: size is 0" );
+        if ( !m_batchOpen ) throw std::runtime_error( "[TVkGpu] writeStaging: upload batch is not open" );
+
+        TVkUploadSlot& slot   = m_uploadSlots[ m_uploadSlotIndex ];
+        const size_t   offset = alignUp( slot.m_bump, g_kStagingAlign );
+
+        if ( slot.m_ring.valid() && offset + p_size <= slot.m_ring.size() )
+        {
+            slot.m_ring.upload( p_data, offset, p_size );
+            slot.m_bump    = offset + p_size;
+            m_batchHasWork = true;
+            return { slot.m_ring.handle(), static_cast<VkDeviceSize>( offset ) };
+        }
+
+        // Does not fit in the remaining ring — one-shot staging. Keeps the
+        // persistent 4 MiB ring from permanently growing after a large asset load.
+        TVkBuffer oneshot( m_device, m_physDevice, p_size, TBufUsage::CopySrc | TBufUsage::Staging );
+        oneshot.upload( p_data, 0, p_size );
+        const VkBuffer handle = oneshot.handle();
+        slot.m_overflow.push_back( std::move( oneshot ) );
+        m_batchHasWork = true;
+        return { handle, 0 };
     }
 
     void TVkGpu::beginUploadBatch()
@@ -78,8 +129,10 @@ namespace Tomos
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer( slot.m_cmd, &beginInfo );
 
-        m_batchCmd  = slot.m_cmd;
-        m_batchOpen = true;
+        m_batchCmd           = slot.m_cmd;
+        m_batchOpen          = true;
+        m_batchHasWork       = false;
+        m_batchHasBufferCopy = false;
     }
 
     void TVkGpu::endUploadBatch()
@@ -88,21 +141,51 @@ namespace Tomos
 
         TVkUploadSlot& slot = m_uploadSlots[ m_uploadSlotIndex ];
 
+        if ( !m_batchHasWork )
+        {
+            vkEndCommandBuffer( slot.m_cmd );
+            m_batchCmd           = VK_NULL_HANDLE;
+            m_batchOpen          = false;
+            m_batchHasBufferCopy = false;
+            return;
+        }
+
+        if ( m_batchHasBufferCopy )
+        {
+            VkUtil::memoryBarrier( slot.m_cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                   VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                                       | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                   VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT
+                                       | VK_ACCESS_2_SHADER_STORAGE_READ_BIT );
+        }
+
         vkEndCommandBuffer( slot.m_cmd );
 
-        VkSubmitInfo submitInfo{};
+        const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        VkSubmitInfo               submitInfo{};
         submitInfo.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         submitInfo.commandBufferCount = 1;
         submitInfo.pCommandBuffers    = &slot.m_cmd;
+        if ( slot.m_semSignaled )
+        {
+            submitInfo.waitSemaphoreCount = 1;
+            submitInfo.pWaitSemaphores    = &slot.m_signal;
+            submitInfo.pWaitDstStageMask  = &waitStage;
+        }
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores    = &slot.m_signal;
 
         if ( vkQueueSubmit( m_graphicsQueue, 1, &submitInfo, slot.m_fence ) != VK_SUCCESS )
             throw std::runtime_error( "[TVkGpu] Upload batch submit failed" );
 
-        slot.m_inFlight = true;
+        slot.m_inFlight    = true;
+        slot.m_semSignaled = true;
 
-        m_uploadSlotIndex = ( m_uploadSlotIndex + 1 ) % g_kFramesInFlight;
-        m_batchCmd        = VK_NULL_HANDLE;
-        m_batchOpen       = false;
+        m_uploadSlotIndex    = ( m_uploadSlotIndex + 1 ) % g_kFramesInFlight;
+        m_batchCmd           = VK_NULL_HANDLE;
+        m_batchOpen          = false;
+        m_batchHasWork       = false;
+        m_batchHasBufferCopy = false;
     }
 
     void TVkGpu::uploadBuffer( TVkBuffer& p_dst, const void* p_data, size_t p_size )
@@ -110,14 +193,13 @@ namespace Tomos
         const bool ownedBatch = !m_batchOpen;
         if ( ownedBatch ) beginUploadBatch();
 
-        TVkBuffer staging( m_device, m_physDevice, p_size, TBufUsage::CopySrc | TBufUsage::Staging );
-        staging.upload( p_data, 0, p_size );
+        const auto [ stagingBuf, stagingOff ] = writeStaging( p_data, p_size );
 
         VkBufferCopy region{};
-        region.size = p_size;
-        vkCmdCopyBuffer( m_batchCmd, staging.handle(), p_dst.handle(), 1, &region );
-
-        m_uploadSlots[ m_uploadSlotIndex ].m_staging.push_back( std::move( staging ) );
+        region.srcOffset = stagingOff;
+        region.size      = p_size;
+        vkCmdCopyBuffer( m_batchCmd, stagingBuf, p_dst.handle(), 1, &region );
+        m_batchHasBufferCopy = true;
 
         if ( ownedBatch ) endUploadBatch();
     }
@@ -127,11 +209,11 @@ namespace Tomos
         const bool ownedBatch = !m_batchOpen;
         if ( ownedBatch ) beginUploadBatch();
 
-        const size_t   byteSize  = static_cast<size_t>( p_width ) * p_height * 4;
+        const size_t   bpp       = bytesPerPixel( p_dst.imgFormat() );
+        const size_t   byteSize  = static_cast<size_t>( p_width ) * p_height * bpp;
         const uint32_t mipLevels = std::max( 1u, p_dst.mipLevels() );
 
-        TVkBuffer staging( m_device, m_physDevice, byteSize, TBufUsage::CopySrc | TBufUsage::Staging );
-        staging.upload( p_pixels, 0, byteSize );
+        const auto [ stagingBuf, stagingOff ] = writeStaging( p_pixels, byteSize );
 
         VkCommandBuffer p_cmd = m_batchCmd;
 
@@ -140,10 +222,11 @@ namespace Tomos
                               VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, p_dst.layers(), 1 );
 
         VkBufferImageCopy region{};
+        region.bufferOffset                = stagingOff;
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         region.imageSubresource.layerCount = 1;
         region.imageExtent                 = { p_width, p_height, 1 };
-        vkCmdCopyBufferToImage( p_cmd, staging.handle(), p_dst.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );
+        vkCmdCopyBufferToImage( p_cmd, stagingBuf, p_dst.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );
 
         if ( mipLevels == 1 )
         {
@@ -224,8 +307,6 @@ namespace Tomos
                         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT );
         }
 
-        m_uploadSlots[ m_uploadSlotIndex ].m_staging.push_back( std::move( staging ) );
-
         if ( ownedBatch ) endUploadBatch();
     }
 
@@ -240,10 +321,8 @@ namespace Tomos
         const bool ownedBatch = !m_batchOpen;
         if ( ownedBatch ) beginUploadBatch();
 
-        const size_t byteSize = static_cast<size_t>( p_width ) * p_height * 4;
-
-        TVkBuffer staging( m_device, m_physDevice, byteSize, TBufUsage::CopySrc | TBufUsage::Staging );
-        staging.upload( p_pixels, 0, byteSize );
+        const size_t byteSize                 = static_cast<size_t>( p_width ) * p_height * bytesPerPixel( p_dst.imgFormat() );
+        const auto [ stagingBuf, stagingOff ] = writeStaging( p_pixels, byteSize );
 
         VkCommandBuffer p_cmd = m_batchCmd;
 
@@ -252,16 +331,15 @@ namespace Tomos
                               VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, p_dst.layers(), 1 );
 
         VkBufferImageCopy region{};
+        region.bufferOffset                = stagingOff;
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         region.imageSubresource.layerCount = 1;
         region.imageExtent                 = { p_width, p_height, 1 };
-        vkCmdCopyBufferToImage( p_cmd, staging.handle(), p_dst.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );
+        vkCmdCopyBufferToImage( p_cmd, stagingBuf, p_dst.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region );
 
         VkUtil::imageBarrier( p_cmd, p_dst.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                               VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                               VK_ACCESS_2_SHADER_READ_BIT, VK_IMAGE_ASPECT_COLOR_BIT, p_dst.layers(), 1 );
-
-        m_uploadSlots[ m_uploadSlotIndex ].m_staging.push_back( std::move( staging ) );
 
         if ( ownedBatch ) endUploadBatch();
     }

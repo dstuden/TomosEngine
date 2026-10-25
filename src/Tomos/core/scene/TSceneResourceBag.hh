@@ -9,7 +9,7 @@
 #include "Tomos/gpu/vulkan/TVkImage.hh"
 #include "Tomos/systems/asset/TAssetHandles.hh"
 #include "Tomos/systems/audio/TAudioClip.hh"
-#include "Tomos/util/image/TAnimatedTexture.hh"
+#include "Tomos/systems/texture/TAnimatedTexture.hh"
 
 namespace Tomos
 {
@@ -20,6 +20,9 @@ namespace Tomos
     {
     public:
         [[nodiscard]] TResourceGeneration generation() const { return m_generation; }
+
+        // Live animated-texture instances (shared + unique). Used by --verify.
+        [[nodiscard]] size_t animatedTextureCount() const { return m_animatedTextures.size(); }
 
         TAudioClip*        addClip( std::unique_ptr<TAudioClip> p_clip );
         TAudioClip*        getOrCreateClip( const std::string& p_path, const std::string& p_name = {} );
@@ -39,20 +42,34 @@ namespace Tomos
         TAnimatedTexture*       findAnimatedTexture( const TVkImage* p_image );
         const TAnimatedTexture* findAnimatedTexture( const TVkImage* p_image ) const;
 
-        // Advance all animated textures and upload dirty frames (batched).
-        void tickAnimatedTextures( TVkGpu& p_gpu, float p_dt );
-
         // Advance only animated textures whose TVkImage* appears in p_inUse.
         void tickAnimatedTextures( TVkGpu& p_gpu, float p_dt, const std::unordered_set<const TVkImage*>& p_inUse );
 
-        // Unified resolver: static → loadImage; animated → createAnimatedTexture.
-        // On failure returns gpu.missingTexture().
-        TVkImage* resolveTexture( TVkGpu& p_gpu, const std::string& p_path, const TBagAnimatedTextureRef& p_opts = {} );
+        // Static → loadImage (path-deduped). Animated + p_shared → one instance per path
+        // (opts at create only; cache hits do not applyOpts). Animated + !p_shared → unique.
+        // On failure returns gpu.missingTexture() (not retained — do not releaseTexture it).
+        TVkImage* resolveTexture( TVkGpu& p_gpu, const std::string& p_path, const TBagAnimatedTextureRef& p_opts = {}, bool p_shared = true );
 
-        void clear();
+        // Replace p_image with resolve(ref): same-path early-out (applyOpts only — inspector
+        // edits that assignment), otherwise acquire new and releaseTexture the previous borrow.
+        void bindTexture( TVkGpu& p_gpu, const TVkImage*& p_image, const TBagAnimatedTextureRef& p_ref, bool p_shared = true );
+
+        // Drop one shared borrow, or destroy a unique animated texture. Static no-op.
+        void releaseTexture( TVkGpu& p_gpu, const TVkImage* p_image );
+
+        // Retires GPU images when p_gpu is set (retire also forgets sprite texture sets).
+        // Throws if GPU resources remain and p_gpu is null.
+        void clear( TVkGpu* p_gpu = nullptr );
 
     private:
+        struct TSharedAnimSlot
+        {
+            TAnimatedTexture* m_anim = nullptr;
+            uint32_t          m_refs = 0;
+        };
+
         void bumpGeneration() { ++m_generation; }
+        void destroyAnimatedTexture( TVkGpu* p_gpu, TAnimatedTexture* p_anim );
 
         TResourceGeneration                                m_generation = 1;
         std::vector<std::unique_ptr<TAudioClip>>           m_clips;
@@ -63,9 +80,10 @@ namespace Tomos
         std::unordered_map<const TAudioClip*, std::string> m_clipPaths;
         std::unordered_set<std::string>                    m_failedImagePaths;
 
-        std::vector<std::unique_ptr<TAnimatedTexture>>             m_animatedTextures;
-        std::unordered_map<const TVkImage*, TAnimatedTexture*>     m_animatedByImage;
-        std::unordered_map<const TVkImage*, std::string>           m_animatedPaths;
-        std::unordered_set<std::string>                            m_failedAnimatedPaths;
+        std::vector<std::unique_ptr<TAnimatedTexture>>         m_animatedTextures;
+        std::unordered_map<const TVkImage*, TAnimatedTexture*> m_animatedByImage;
+        std::unordered_map<const TVkImage*, std::string>       m_animatedPaths;
+        std::unordered_set<std::string>                        m_failedAnimatedPaths;
+        std::unordered_map<std::string, TSharedAnimSlot>       m_sharedAnimated;
     };
 }  // namespace Tomos

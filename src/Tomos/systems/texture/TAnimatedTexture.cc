@@ -1,4 +1,4 @@
-#include "Tomos/util/image/TAnimatedTexture.hh"
+#include "Tomos/systems/texture/TAnimatedTexture.hh"
 
 #include "Tomos/gpu/TGpuEnums.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
@@ -8,6 +8,12 @@ namespace Tomos
 {
     TAnimatedTexture::TAnimatedTexture()  = default;
     TAnimatedTexture::~TAnimatedTexture() = default;
+
+    void TAnimatedTexture::retireImage( TVkGpu& p_gpu )
+    {
+        if ( m_image.valid() ) p_gpu.retire( std::move( m_image ) );
+        m_uploadSafeAt = 0;
+    }
 
     bool TAnimatedTexture::create( TVkGpu& p_gpu, const std::string& p_path, const TBagAnimatedTextureRef& p_opts )
     {
@@ -20,7 +26,8 @@ namespace Tomos
         m_useVideo   = false;
         m_cache.reset();
         m_video.close();
-        m_image = TVkImage{};
+        // Same C++ object address, new Vulkan handles — defer destroy while frames may sample.
+        retireImage( p_gpu );
 
         uint32_t       width       = 0;
         uint32_t       height      = 0;
@@ -62,9 +69,12 @@ namespace Tomos
         desc.m_sampled   = true;
         desc.m_addr      = TTexAddr::Clamp;
 
-        m_image = TVkImage( p_gpu.device(), p_gpu.physDevice(), desc );
+        m_image        = TVkImage( p_gpu.device(), p_gpu.physDevice(), desc );
+        m_uploadSafeAt = 0;
         p_gpu.uploadImage( m_image, firstPixels, width, height );
-        m_dirty = false;
+        // Initial uploadImage is not sampled yet; gate subsequent updateImage writes.
+        m_uploadSafeAt = p_gpu.frameNumber() + g_kFramesInFlight;
+        m_dirty        = false;
 
         TLOG_INFO() << "[TAnimatedTexture] Created '" << p_path << "' (" << width << "x" << height << ")" << ( m_useVideo ? " [video]" : " [cached]" );
         return true;
@@ -73,21 +83,40 @@ namespace Tomos
     void TAnimatedTexture::uploadFrame( TVkGpu& p_gpu, const uint8_t* p_rgba )
     {
         if ( !m_image.valid() || p_rgba == nullptr ) return;
+        if ( p_gpu.frameNumber() < m_uploadSafeAt ) return;
+
         p_gpu.updateImage( m_image, p_rgba, m_image.width(), m_image.height() );
-        m_dirty = false;
+        m_uploadSafeAt = p_gpu.frameNumber() + g_kFramesInFlight;
+        m_dirty        = false;
     }
 
-    void TAnimatedTexture::tick( TVkGpu& p_gpu, float p_dt )
+    void TAnimatedTexture::uploadIfDirty( TVkGpu& p_gpu )
     {
-        if ( !m_image.valid() || !m_playing || m_ended ) return;
-        if ( p_dt <= 0.0f && !m_dirty ) return;
+        if ( !m_dirty || !m_image.valid() ) return;
+        // Stay dirty when gated so the latest decode uploads once prior FIF samplers finish.
+        if ( p_gpu.frameNumber() < m_uploadSafeAt ) return;
+
+        if ( !m_useVideo )
+        {
+            if ( !m_cache || m_cache->m_frames.empty() ) return;
+            uploadFrame( p_gpu, m_cache->m_frames[ m_frameIndex ].m_rgba.data() );
+            return;
+        }
+
+        uploadFrame( p_gpu, m_scratch.data() );
+    }
+
+    bool TAnimatedTexture::advance( float p_dt )
+    {
+        if ( !m_image.valid() || !m_playing || m_ended ) return false;
+        if ( p_dt <= 0.0f && !m_dirty ) return m_dirty;
 
         const float speed = m_speed > 0.0f ? m_speed : 0.0f;
         m_frameTime += p_dt * speed;
 
         if ( !m_useVideo )
         {
-            if ( !m_cache || m_cache->m_frames.empty() ) return;
+            if ( !m_cache || m_cache->m_frames.empty() ) return false;
 
             while ( m_frameTime >= m_holdDuration )
             {
@@ -115,11 +144,9 @@ namespace Tomos
                 m_dirty        = true;
             }
 
-            if ( m_dirty ) uploadFrame( p_gpu, m_cache->m_frames[ m_frameIndex ].m_rgba.data() );
-            return;
+            return m_dirty;
         }
 
-        // Video path: advance by holding each decoded frame for its duration.
         while ( m_frameTime >= m_holdDuration )
         {
             m_frameTime -= m_holdDuration;
@@ -145,6 +172,6 @@ namespace Tomos
             }
         }
 
-        if ( m_dirty ) uploadFrame( p_gpu, m_scratch.data() );
+        return m_dirty;
     }
 }  // namespace Tomos

@@ -33,25 +33,22 @@ namespace Tomos
         }
 #endif
 
-        const uint32_t zero = 0;
-        frame.m_counter.upload( &zero, 0, sizeof( zero ) );
-
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, p_frameIndex, Shadows );
-        recordShadowPasses( p_cmd, p_state, frame );
+        recordShadowPasses( p_cmd, p_frameIndex, p_state, frame );
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, p_frameIndex, Shadows );
 
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, p_frameIndex, ClusterCull );
         recordClusterCull( p_cmd, frame );
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, p_frameIndex, ClusterCull );
 
-        recordForwardPass( p_cmd, p_state, frame );
+        recordForwardPass( p_cmd, p_frameIndex, p_state, frame );
 
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, p_frameIndex, ParticleSim );
-        recordParticleSim( p_cmd, frame, static_cast<uint32_t>( p_state.m_emitters.size() ) );
+        recordParticleSim( p_cmd, p_frameIndex, frame, static_cast<uint32_t>( p_state.m_emitters.size() ) );
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, p_frameIndex, ParticleSim );
 
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, p_frameIndex, ParticleDraw );
-        recordParticlePass( p_cmd, p_state, frame );
+        recordParticlePass( p_cmd, p_frameIndex, p_state, frame );
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, p_frameIndex, ParticleDraw );
 
         recordPost( p_cmd, p_frameIndex, p_state );
@@ -74,10 +71,14 @@ namespace Tomos
         }
     }
 
-    void TVkClusteredRenderer::recordShadowPasses( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame )
+    void TVkClusteredRenderer::recordShadowPasses( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame )
     {
-        VkUtil::imageBarrier( p_cmd, m_shadowMaps.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                              VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, VK_ACCESS_2_NONE,
+        const uint32_t fi     = p_frameIndex % g_kFramesInFlight;
+        TVkImage&      shadows = m_shadowMaps[ fi ];
+        auto&          layerViews = m_shadowLayerViews[ fi ];
+
+        VkUtil::imageBarrier( p_cmd, shadows.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                               VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, g_kMaxShadowMaps );
 
@@ -103,7 +104,7 @@ namespace Tomos
                 if ( dc.m_mesh == nullptr || dc.m_mesh->m_position == nullptr ) continue;
                 if ( dc.m_mesh->m_drawCount == 0 || dc.m_instanceCount == 0 ) continue;
 
-                const bool skinned = dc.m_mesh->isSkinned() && dc.m_mesh->m_joints && dc.m_mesh->m_weights;
+                const bool skinned = dc.m_skinned && dc.m_mesh->m_joints && dc.m_mesh->m_weights;
                 vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skinned ? m_skinnedShadowPipeline : m_shadowPipeline );
 
                 if ( skinned )
@@ -138,7 +139,7 @@ namespace Tomos
 
             VkRenderingAttachmentInfo depthAtt{};
             depthAtt.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            depthAtt.imageView               = m_shadowLayerViews[ static_cast<size_t>( p_layer ) ];
+            depthAtt.imageView               = layerViews[ static_cast<size_t>( p_layer ) ];
             depthAtt.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
             depthAtt.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
             depthAtt.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
@@ -175,7 +176,7 @@ namespace Tomos
             }
         }
 
-        VkUtil::imageBarrier( p_cmd, m_shadowMaps.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VkUtil::imageBarrier( p_cmd, shadows.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                               VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                               VK_IMAGE_ASPECT_DEPTH_BIT, g_kMaxShadowMaps );
@@ -183,6 +184,10 @@ namespace Tomos
 
     void TVkClusteredRenderer::recordClusterCull( VkCommandBuffer p_cmd, const TFrameResources& p_frame )
     {
+        vkCmdFillBuffer( p_cmd, p_frame.m_counter.handle(), 0, sizeof( uint32_t ), 0 );
+        VkUtil::memoryBarrier( p_cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                               VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT );
+
         vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullPipeline );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cullPipeLayout, 0, 1, &p_frame.m_cullSet, 0, nullptr );
         vkCmdDispatch( p_cmd, ( g_kClusterCount + 63 ) / 64, 1, 1 );
@@ -191,22 +196,44 @@ namespace Tomos
                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT );
     }
 
-    void TVkClusteredRenderer::recordForwardPass( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame )
+    void TVkClusteredRenderer::recordForwardPass( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame )
     {
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, m_tsFrameIndex, ForwardOpaque );
 
         const VkExtent2D extent = m_renderExtent;
+        TVkImage&        hdrA   = m_hdrA[ p_frameIndex % g_kFramesInFlight ];
+        TVkImage&        depth  = m_depth[ p_frameIndex % g_kFramesInFlight ];
 
-        VkUtil::imageBarrier( p_cmd, m_hdrA.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-                              VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT );
+        VkImageMemoryBarrier2 discardBarriers[ 2 ]{};
+        discardBarriers[ 0 ].sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        discardBarriers[ 0 ].srcStageMask                    = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        discardBarriers[ 0 ].srcAccessMask                   = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        discardBarriers[ 0 ].dstStageMask                    = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        discardBarriers[ 0 ].dstAccessMask                   = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        discardBarriers[ 0 ].oldLayout                       = VK_IMAGE_LAYOUT_UNDEFINED;
+        discardBarriers[ 0 ].newLayout                       = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        discardBarriers[ 0 ].image                           = hdrA.handle();
+        discardBarriers[ 0 ].subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+        discardBarriers[ 0 ].subresourceRange.levelCount     = 1;
+        discardBarriers[ 0 ].subresourceRange.layerCount     = 1;
 
-        VkUtil::imageBarrier( p_cmd, m_depth.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
-                              VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                              VK_IMAGE_ASPECT_DEPTH_BIT );
+        discardBarriers[ 1 ].sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        discardBarriers[ 1 ].srcStageMask                    = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                                             | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        discardBarriers[ 1 ].srcAccessMask                   = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        discardBarriers[ 1 ].dstStageMask                    = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+        discardBarriers[ 1 ].dstAccessMask                   = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        discardBarriers[ 1 ].oldLayout                       = VK_IMAGE_LAYOUT_UNDEFINED;
+        discardBarriers[ 1 ].newLayout                       = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        discardBarriers[ 1 ].image                           = depth.handle();
+        discardBarriers[ 1 ].subresourceRange.aspectMask     = VK_IMAGE_ASPECT_DEPTH_BIT;
+        discardBarriers[ 1 ].subresourceRange.levelCount     = 1;
+        discardBarriers[ 1 ].subresourceRange.layerCount     = 1;
+        VkUtil::imageBarriers( p_cmd, discardBarriers, 2 );
 
         VkRenderingAttachmentInfo colorAtt{};
         colorAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAtt.imageView   = m_hdrA.view();
+        colorAtt.imageView   = hdrA.view();
         colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colorAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
         colorAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
@@ -214,7 +241,7 @@ namespace Tomos
 
         VkRenderingAttachmentInfo depthAtt{};
         depthAtt.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        depthAtt.imageView               = m_depth.view();
+        depthAtt.imageView               = depth.view();
         depthAtt.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depthAtt.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
         depthAtt.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
@@ -252,8 +279,7 @@ namespace Tomos
                 return;
             if ( p_dc.m_mesh->m_drawCount == 0 || p_dc.m_instanceCount == 0 ) return;
 
-            const bool skinned =
-                    p_dc.m_mesh->isSkinned() && p_dc.m_mesh->m_joints && p_dc.m_mesh->m_weights && p_state.m_instances[ p_dc.m_instanceOffset ].m_boneCount > 0;
+            const bool skinned = p_dc.m_skinned && p_dc.m_mesh->m_joints && p_dc.m_mesh->m_weights;
 
             const auto techIdx = static_cast<size_t>( p_dc.m_material->technique() );
             if ( techIdx >= m_meshTechniques.size() ) return;
@@ -265,7 +291,7 @@ namespace Tomos
             // (forward.frag still flips normals toward the camera for those).
             vkCmdSetCullMode( p_cmd, p_dc.m_material->doubleSided() ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT );
 
-            const VkDescriptorSet matSet = p_dc.m_material->descriptorSet();
+            const VkDescriptorSet matSet = p_dc.m_material->descriptorSet( p_frameIndex );
             vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 1, 1, &matSet, 0, nullptr );
 
             if ( skinned )
@@ -301,7 +327,6 @@ namespace Tomos
             drawMesh( dc, false );
         }
 
-        // Cutout sprites with opaque; rebind scene set (sprite layout ≠ forward set 0).
         recordSprites( p_cmd, p_state, p_frame, false );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
 
@@ -350,7 +375,6 @@ namespace Tomos
 
         for ( const TBlendEntry& e : blendDraws ) drawMesh( *e.m_dc, true );
 
-        // Blend sprites after blend meshes (not interleaved).
         recordSprites( p_cmd, p_state, p_frame, true );
 
         vkCmdEndRendering( p_cmd );
@@ -360,11 +384,15 @@ namespace Tomos
 
     void TVkClusteredRenderer::recordPost( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state )
     {
-        VkUtil::imageBarrier( p_cmd, m_hdrA.handle(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        TVkImage& hdrA  = m_hdrA[ p_frameIndex % g_kFramesInFlight ];
+        TVkImage& hdrB  = m_hdrB[ p_frameIndex % g_kFramesInFlight ];
+        TVkImage& depth = m_depth[ p_frameIndex % g_kFramesInFlight ];
+
+        VkUtil::imageBarrier( p_cmd, hdrA.handle(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT );
 
-        VkUtil::imageBarrier( p_cmd, m_depth.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VkUtil::imageBarrier( p_cmd, depth.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                               VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_ASPECT_DEPTH_BIT );
 
@@ -373,13 +401,15 @@ namespace Tomos
         TPostContext ctx{};
         ctx.m_gpu          = &m_gpu;
         ctx.m_extent       = dest.m_extent;
-        ctx.m_hdr          = &m_hdrA;
-        ctx.m_hdrOther     = &m_hdrB;
-        ctx.m_depth        = &m_depth;
+        ctx.m_hdr          = &hdrA;
+        ctx.m_hdrOther     = &hdrB;
+        ctx.m_depth        = &depth;
         ctx.m_near         = p_state.m_near;
         ctx.m_far          = p_state.m_far;
+        ctx.m_dt           = p_state.m_dt;
         ctx.m_proj         = p_state.m_proj;
         ctx.m_projInv      = p_state.m_projInv;
+        ctx.m_view         = p_state.m_view;
         ctx.m_viewInv      = p_state.m_viewInv;
         ctx.m_outputFormat = dest.m_format;
         ctx.m_frameIndex   = p_frameIndex;
@@ -421,13 +451,35 @@ namespace Tomos
         }
     }
 
-    void TVkClusteredRenderer::recordParticleSim( VkCommandBuffer p_cmd, const TFrameResources& p_frame, uint32_t p_emitterCount )
+    void TVkClusteredRenderer::recordParticleSim( VkCommandBuffer p_cmd, uint32_t p_frameIndex, TFrameResources& p_frame, uint32_t p_emitterCount )
     {
-        vkCmdFillBuffer( p_cmd, m_particleCounters.handle(), offsetof( TParticleCounters, m_aliveCount ), sizeof( uint32_t ), 0 );
-        vkCmdFillBuffer( p_cmd, m_texBucketBuf.handle(), offsetof( TParticleTexBuckets, m_counts ), sizeof( TParticleTexBuckets::m_counts ), 0 );
+        const uint32_t         prevIdx = ( p_frameIndex + g_kFramesInFlight - 1 ) % g_kFramesInFlight;
+        const TFrameResources& prev    = m_frames[ prevIdx ];
 
-        VkUtil::memoryBarrier( p_cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                               VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT );
+        VkUtil::memoryBarrier( p_cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                               VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                               VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT );
+
+        auto copyBuf = [ & ]( const TVkBuffer& p_src, TVkBuffer& p_dst )
+        {
+            if ( !p_src.valid() || !p_dst.valid() || p_src.size() != p_dst.size() ) return;
+            VkBufferCopy region{};
+            region.size = p_src.size();
+            vkCmdCopyBuffer( p_cmd, p_src.handle(), p_dst.handle(), 1, &region );
+        };
+        copyBuf( prev.m_particleBuf, p_frame.m_particleBuf );
+        copyBuf( prev.m_freeListBuf, p_frame.m_freeListBuf );
+        copyBuf( prev.m_particleCounters, p_frame.m_particleCounters );
+
+        // Sync2: COPY and CLEAR are separate stages — fill after copy is WAW without this.
+        VkUtil::memoryBarrier( p_cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                               VK_ACCESS_2_TRANSFER_WRITE_BIT );
+
+        vkCmdFillBuffer( p_cmd, p_frame.m_particleCounters.handle(), offsetof( TParticleCounters, m_aliveCount ), sizeof( uint32_t ), 0 );
+        vkCmdFillBuffer( p_cmd, p_frame.m_texBucketBuf.handle(), offsetof( TParticleTexBuckets, m_counts ), sizeof( TParticleTexBuckets::m_counts ), 0 );
+
+        VkUtil::memoryBarrier( p_cmd, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT );
 
         vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_particleSimPipeline );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_particleSimPipeLayout, 0, 1, &p_frame.m_particleSimSet, 0, nullptr );
@@ -444,7 +496,6 @@ namespace Tomos
 
         if ( p_emitterCount > 0 ) dispatchPhase( 1, ( p_emitterCount + 63 ) / 64 );
 
-        // Bucket the alive list per texture, then emit one draw command per slot.
         dispatchPhase( 2, 1 );
         dispatchPhase( 3, ( g_kMaxParticles + 63 ) / 64 );
         dispatchPhase( 4, ( g_kMaxParticleTextures + 63 ) / 64 );
@@ -454,28 +505,30 @@ namespace Tomos
                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT );
     }
 
-    void TVkClusteredRenderer::recordParticlePass( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame )
+    void TVkClusteredRenderer::recordParticlePass( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame )
     {
         const VkExtent2D extent = m_renderExtent;
+        TVkImage&        hdrA   = m_hdrA[ p_frameIndex % g_kFramesInFlight ];
+        TVkImage&        depth  = m_depth[ p_frameIndex % g_kFramesInFlight ];
 
-        VkUtil::imageBarrier( p_cmd, m_hdrA.handle(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VkUtil::imageBarrier( p_cmd, hdrA.handle(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT );
-        VkUtil::imageBarrier( p_cmd, m_depth.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+        VkUtil::imageBarrier( p_cmd, depth.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                               VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                               VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_ASPECT_DEPTH_BIT );
 
         VkRenderingAttachmentInfo colorAtt{};
         colorAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAtt.imageView   = m_hdrA.view();
+        colorAtt.imageView   = hdrA.view();
         colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colorAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
         colorAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
 
         VkRenderingAttachmentInfo depthAtt{};
         depthAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        depthAtt.imageView   = m_depth.view();
+        depthAtt.imageView   = depth.view();
         depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depthAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
         depthAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
@@ -504,8 +557,6 @@ namespace Tomos
         vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_particlePipeline );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_particleDrawPipeLayout, 0, 1, &p_frame.m_particleDrawSet, 0, nullptr );
 
-        // One indirect draw per allocated texture slot; the sim wrote each slot's
-        // instanceCount, so empty slots cost nothing and no particle is drawn twice.
         const size_t texCount = std::min<size_t>( std::max<size_t>( 1, p_state.m_particleTextures.size() ), g_kMaxParticleTextures );
         for ( size_t i = 0; i < texCount; ++i )
         {
@@ -516,17 +567,30 @@ namespace Tomos
             const auto texIndex = static_cast<uint32_t>( i );
             vkCmdPushConstants( p_cmd, m_particleDrawPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( uint32_t ), &texIndex );
 
-            vkCmdDrawIndirect( p_cmd, m_texDrawCmdBuf.handle(), i * sizeof( TParticleTexDrawCmd ), 1, sizeof( TParticleTexDrawCmd ) );
+            vkCmdDrawIndirect( p_cmd, p_frame.m_texDrawCmdBuf.handle(), i * sizeof( TParticleTexDrawCmd ), 1, sizeof( TParticleTexDrawCmd ) );
         }
 
         vkCmdEndRendering( p_cmd );
+    }
+
+    void TVkClusteredRenderer::forgetTexture( const TVkImage* p_image )
+    {
+        if ( p_image == nullptr || !p_image->valid() ) return;
+
+        const TSpriteTexKey key{ p_image->view(), p_image->sampler() };
+        const auto          it = m_spriteTexSets.find( key );
+        if ( it == m_spriteTexSets.end() ) return;
+
+        m_gpu.retire( it->second );
+        m_spriteTexSets.erase( it );
     }
 
     VkDescriptorSet TVkClusteredRenderer::spriteTextureSet( const TVkImage* p_texture )
     {
         const TVkImage* texture = ( p_texture != nullptr && p_texture->valid() ) ? p_texture : &m_gpu.defaultTexture();
 
-        const auto it = m_spriteTexSets.find( texture );
+        const TSpriteTexKey key{ texture->view(), texture->sampler() };
+        const auto          it = m_spriteTexSets.find( key );
         if ( it != m_spriteTexSets.end() ) return it->second;
 
         VkDescriptorSetAllocateInfo ai{};
@@ -544,7 +608,7 @@ namespace Tomos
                                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgInfo, nullptr, nullptr };
         vkUpdateDescriptorSets( m_gpu.device(), 1, &write, 0, nullptr );
 
-        m_spriteTexSets.emplace( texture, set );
+        m_spriteTexSets.emplace( key, set );
         return set;
     }
 }  // namespace Tomos

@@ -3,6 +3,7 @@
 #include "Tomos/core/app/TApplication.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/systems/animation/TAnimationSystem.hh"
+#include "Tomos/systems/asset/TAssetSystem.hh"
 #include "Tomos/systems/audio/TAudioSystem.hh"
 #include "Tomos/systems/camera/TCameraSystem.hh"
 #include "Tomos/systems/light/TLightSystem.hh"
@@ -40,11 +41,24 @@ namespace Tomos
         if ( ecs.maybeGetSystem<TParticleSystem>() == nullptr ) ecs.addSystem( std::make_unique<TParticleSystem>() );
         if ( ecs.maybeGetSystem<TAudioSystem>() == nullptr ) ecs.addSystem( std::make_unique<TAudioSystem>() );
 
-        TVkGpu* gpu = TApplication::get().gpu();
+        TVkGpu*       gpu    = TApplication::get().gpu();
+        TAssetSystem* assets = &TApplication::get().assetSystem();
+        if ( auto* anim = ecs.maybeGetSystem<TAnimationSystem>() ) anim->setAssets( assets );
         if ( auto* mesh = ecs.maybeGetSystem<TMeshSystem>() )
         {
             mesh->setScene( &p_scene );
             mesh->setGpu( gpu );
+            mesh->setAssets( assets );
+        }
+        if ( auto* sprites = ecs.maybeGetSystem<TSpriteSystem>() )
+        {
+            sprites->setScene( &p_scene );
+            sprites->setGpu( gpu );
+        }
+        if ( auto* particles = ecs.maybeGetSystem<TParticleSystem>() )
+        {
+            particles->setScene( &p_scene );
+            particles->setGpu( gpu );
         }
         if ( auto* animTex = ecs.maybeGetSystem<TAnimatedTextureSystem>() )
         {
@@ -78,13 +92,29 @@ namespace Tomos
         // ECS: earlyUpdate → update → computeTransforms → lateUpdate.
         // Populate is deferred to onRender so post-update TRS mutations
         // (overlays / tooling) are visible in the same frame.
+        //
+        // Edit mode (paused sim): still tick skeletal animation, animated
+        // textures, active-camera resolve, and bone-matrix lateUpdate so the
+        // viewport previews clips / GIFs with correct cull. Scripts, physics,
+        // and audio stay sim-only.
         if ( simulating )
         {
             ecs.earlyUpdate( p_dt );
             ecs.update( p_dt );
         }
+        else
+        {
+            if ( auto* anim = ecs.maybeGetSystem<TAnimationSystem>() ) anim->update( p_dt );
+            if ( auto* animTex = ecs.maybeGetSystem<TAnimatedTextureSystem>() ) animTex->update( p_dt );
+        }
         sc.computeTransforms();
-        if ( simulating ) ecs.lateUpdate( p_dt );
+        if ( simulating )
+            ecs.lateUpdate( p_dt );
+        else
+        {
+            if ( auto* cam = ecs.maybeGetSystem<TCameraSystem>() ) cam->lateUpdate( p_dt );
+            if ( auto* mesh = ecs.maybeGetSystem<TMeshSystem>() ) mesh->lateUpdate( p_dt );
+        }
 
         m_lastDt = p_dt;
     }
@@ -104,6 +134,7 @@ namespace Tomos
         const float aspect     = gpu->renderAspectRatio();
         const bool  simulating = TApplication::get().sceneManager().isSimulationPlaying();
         state.m_time           = TApplication::get().time().elapsed();
+        state.m_dt             = TApplication::get().time().realDt();
         {
             TOMOS_PROFILE_SCOPE( "Populate.Camera" );
             ecs.getSystem<TCameraSystem>().populate( state, aspect );

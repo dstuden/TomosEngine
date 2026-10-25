@@ -66,10 +66,11 @@ namespace Tomos
             colorAtt.clearValue.color.float32[ 2 ] = 0.14f;
             colorAtt.clearValue.color.float32[ 3 ] = 1.0f;
 
-            // Tonemap skipped swapchain — present may still be UNDEFINED first use.
+            // Tonemap skipped swapchain. Acquire semaphore already waits at
+            // COLOR_ATTACHMENT_OUTPUT; srcAccess stays NONE (image was presented).
             VkImageMemoryBarrier2 barrier{};
             barrier.sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            barrier.srcStageMask     = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+            barrier.srcStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             barrier.srcAccessMask    = VK_ACCESS_2_NONE;
             barrier.dstStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             barrier.dstAccessMask    = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;

@@ -15,10 +15,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "Tomos/core/scene/TSceneNode.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/systems/animation/TAnimationClip.hh"
-#include "Tomos/systems/mesh/TMeshComponent.hh"
 #include "Tomos/util/logger/TLogger.hh"
 #include "Tomos/util/memory/TLevelStore.hh"
 #include "Tomos/util/path/TPath.hh"
@@ -176,7 +174,17 @@ namespace Tomos
                     for ( unsigned i = 0; i < vCount; ++i )
                     {
                         const float sum = weights[ i ].x + weights[ i ].y + weights[ i ].z + weights[ i ].w;
-                        if ( sum > 1e-6f ) weights[ i ] /= sum;
+                        if ( sum > 1e-6f )
+                        {
+                            weights[ i ] /= sum;
+                        }
+                        else
+                        {
+                            // Unweighted verts would skin to the zero matrix and collapse to the
+                            // origin — bind fully to joint 0 instead (common glTF convention).
+                            joints[ i ]  = glm::uvec4( 0 );
+                            weights[ i ] = glm::vec4( 1.0f, 0.0f, 0.0f, 0.0f );
+                        }
                     }
 
                     mesh.m_joints  = std::move( joints );
@@ -213,19 +221,32 @@ namespace Tomos
             return mesh;
         }
 
+        // Key: path (or "*N" embedded index) + srgb flag — same file with different color space stays distinct.
+        using TTexCache = std::unordered_map<std::string, int32_t>;
+
+        std::string texCacheKey( const std::string& p_texPath, bool p_isSrgb ) { return p_texPath + ( p_isSrgb ? "\x01s" : "\x01l" ); }
+
         int32_t pushTexture( const aiScene* p_scene, const std::string& p_texPath, const std::string& p_baseDir, bool p_isSrgb,
-                             std::vector<TCpuTextureData>& p_textures )
+                             std::vector<TCpuTextureData>& p_textures, TTexCache& p_cache )
         {
+            const std::string key = texCacheKey( p_texPath, p_isSrgb );
+            if ( const auto it = p_cache.find( key ); it != p_cache.end() ) return it->second;
+
             TCpuTextureData tex{};
             tex.m_isSrgb = p_isSrgb;
-            if ( !decodeTexturePixels( p_scene, p_texPath, p_baseDir, tex ) ) return g_kTexMissing;
+            if ( !decodeTexturePixels( p_scene, p_texPath, p_baseDir, tex ) )
+            {
+                p_cache.emplace( key, g_kTexMissing );
+                return g_kTexMissing;
+            }
             const int32_t idx = static_cast<int32_t>( p_textures.size() );
             p_textures.push_back( std::move( tex ) );
+            p_cache.emplace( key, idx );
             return idx;
         }
 
         TCpuMaterialData extractMaterial( const aiScene* p_scene, const aiMaterial* p_mat, const std::string& p_baseDir,
-                                          std::vector<TCpuTextureData>& p_textures )
+                                          std::vector<TCpuTextureData>& p_textures, TTexCache& p_cache )
         {
             TCpuMaterialData desc{};
 
@@ -238,9 +259,9 @@ namespace Tomos
             desc.m_metallicFactor  = metallic;
             desc.m_roughnessFactor = roughness;
 
-            aiColor3D emissive{ 0.0f, 0.0f, 0.0f };
-            aiGetMaterialColor( p_mat, AI_MATKEY_COLOR_EMISSIVE, reinterpret_cast<aiColor4D*>( &emissive ) );
-            desc.m_emissionFactor = { emissive.r, emissive.g, emissive.b };
+            aiColor4D emissive{ 0.0f, 0.0f, 0.0f, 1.0f };
+            if ( aiGetMaterialColor( p_mat, AI_MATKEY_COLOR_EMISSIVE, &emissive ) == AI_SUCCESS )
+                desc.m_emissionFactor = { emissive.r, emissive.g, emissive.b };
 
             aiString alphaMode;
             if ( p_mat->Get( AI_MATKEY_GLTF_ALPHAMODE, alphaMode ) == AI_SUCCESS )
@@ -263,7 +284,7 @@ namespace Tomos
             {
                 aiString path;
                 if ( p_mat->GetTexture( p_type, 0, &path ) != AI_SUCCESS ) return g_kTexDefault;
-                const int32_t idx = pushTexture( p_scene, path.C_Str(), p_baseDir, p_srgb, p_textures );
+                const int32_t idx = pushTexture( p_scene, path.C_Str(), p_baseDir, p_srgb, p_textures, p_cache );
                 if ( idx == g_kTexMissing ) TLOG_WARN() << "[TGltfLoader] Failed to load texture '" << path.C_Str() << "' — using missing texture";
                 return idx;
             };
@@ -276,7 +297,7 @@ namespace Tomos
                 aiString normPath;
                 if ( p_mat->GetTexture( aiTextureType_NORMALS, 0, &normPath ) == AI_SUCCESS )
                 {
-                    desc.m_normalTex    = pushTexture( p_scene, normPath.C_Str(), p_baseDir, false, p_textures );
+                    desc.m_normalTex    = pushTexture( p_scene, normPath.C_Str(), p_baseDir, false, p_textures, p_cache );
                     desc.m_hasNormalMap = true;
                     if ( desc.m_normalTex == g_kTexMissing )
                         TLOG_WARN() << "[TGltfLoader] Failed to load normal map '" << normPath.C_Str() << "' — using missing texture";
@@ -438,8 +459,10 @@ namespace Tomos
         const std::string filePath = TPath::resolveString( p_path );
 
         Assimp::Importer importer;
-        const aiScene*   scene = importer.ReadFile( filePath, aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_CalcTangentSpace |
-                                                                      aiProcess_JoinIdenticalVertices | aiProcess_LimitBoneWeights | aiProcess_FlipUVs );
+        // Assimp's glTF path still needs FlipUVs for correct atlas sampling in this
+        // engine (verified: Fox.glb looks scrambled without it; S9 drop was wrong).
+        const aiScene* scene = importer.ReadFile( filePath, aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_CalcTangentSpace |
+                                                                    aiProcess_JoinIdenticalVertices | aiProcess_LimitBoneWeights | aiProcess_FlipUVs );
 
         if ( scene == nullptr || ( scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE ) || scene->mRootNode == nullptr )
         {
@@ -465,23 +488,23 @@ namespace Tomos
         pkg.m_meshes.reserve( scene->mNumMeshes );
         for ( unsigned i = 0; i < scene->mNumMeshes; ++i ) pkg.m_meshes.push_back( extractMesh( scene->mMeshes[ i ] ) );
 
+        TTexCache texCache;
         pkg.m_materials.reserve( scene->mNumMaterials );
         for ( unsigned i = 0; i < scene->mNumMaterials; ++i )
-            pkg.m_materials.push_back( extractMaterial( scene, scene->mMaterials[ i ], baseDir, pkg.m_textures ) );
+            pkg.m_materials.push_back( extractMaterial( scene, scene->mMaterials[ i ], baseDir, pkg.m_textures, texCache ) );
 
         struct StackEntry
         {
-            aiNode*     m_aiNode;
-            int32_t     m_parent;
-            std::string m_path;
+            aiNode* m_aiNode;
+            int32_t m_parent;
         };
 
         std::vector<StackEntry> stack;
-        stack.push_back( { scene->mRootNode, -1, scene->mRootNode->mName.C_Str() } );
+        stack.push_back( { scene->mRootNode, -1 } );
 
         while ( !stack.empty() )
         {
-            auto [ node, parent, path ] = stack.back();
+            auto [ node, parent ] = stack.back();
             stack.pop_back();
 
             TCpuNodeData n{};
@@ -503,12 +526,7 @@ namespace Tomos
             const int32_t selfIdx = static_cast<int32_t>( pkg.m_nodes.size() );
             pkg.m_nodes.push_back( std::move( n ) );
 
-            for ( unsigned i = node->mNumChildren; i > 0; --i )
-            {
-                aiNode*           childAi   = node->mChildren[ i - 1 ];
-                const std::string childPath = path + "/" + childAi->mName.C_Str();
-                stack.push_back( { childAi, selfIdx, childPath } );
-            }
+            for ( unsigned i = node->mNumChildren; i > 0; --i ) stack.push_back( { node->mChildren[ i - 1 ], selfIdx } );
         }
 
         pkg.m_clips.reserve( scene->mNumAnimations );
@@ -524,7 +542,7 @@ namespace Tomos
         return pkg;
     }
 
-    TLoadResult TGltfLoader::uploadGpu( TCpuGltfPackage&& p_package, TVkGpu& p_gpu, TLevelStore& p_store )
+    std::unique_ptr<TGpuAsset> TGltfLoader::uploadGpu( TCpuGltfPackage&& p_package, TVkGpu& p_gpu )
     {
         if ( !p_package.m_ok ) throw std::runtime_error( "[TGltfLoader] Failed to load '" + p_package.m_sourcePath + "': " + p_package.m_error );
 
@@ -553,7 +571,17 @@ namespace Tomos
         }
 
         asset->m_meshes.reserve( p_package.m_meshes.size() );
-        for ( const TCpuMeshData& mesh : p_package.m_meshes ) asset->m_meshes.push_back( uploadMesh( mesh, p_gpu ) );
+        asset->m_meshBindings.reserve( p_package.m_meshes.size() );
+        for ( TCpuMeshData& mesh : p_package.m_meshes )
+        {
+            TGpuMeshBinding binding{};
+            binding.m_materialIndex       = mesh.m_materialIndex;
+            binding.m_skinned             = mesh.m_skinned;
+            binding.m_boneNames           = std::move( mesh.m_boneNames );
+            binding.m_inverseBindMatrices = std::move( mesh.m_inverseBindMatrices );
+            asset->m_meshBindings.push_back( std::move( binding ) );
+            asset->m_meshes.push_back( uploadMesh( mesh, p_gpu ) );
+        }
 
         p_gpu.endUploadBatch();
 
@@ -582,69 +610,7 @@ namespace Tomos
         asset->m_clips.reserve( p_package.m_clips.size() );
         for ( TAnimationClip& clip : p_package.m_clips ) asset->m_clips.push_back( std::make_unique<TAnimationClip>( std::move( clip ) ) );
 
-        if ( p_package.m_nodes.empty() ) return { nullptr, std::move( asset ) };
-
-        std::vector<TSceneNode*> nodes;
-        nodes.reserve( p_package.m_nodes.size() );
-        std::unordered_map<std::string, TSceneNode*> byName;
-
-        for ( size_t i = 0; i < p_package.m_nodes.size(); ++i )
-        {
-            const TCpuNodeData& nd = p_package.m_nodes[ i ];
-            TNodeHandle         h  = p_store.createNode( nd.m_name );
-            TSceneNode*         n  = p_store.getNode( h );
-            n->m_transform.setLocalTRS( nd.m_translation, nd.m_rotation, nd.m_scale );
-            nodes.push_back( n );
-            if ( !byName.emplace( nd.m_name, n ).second )
-                TLOG_WARN() << "[TGltfLoader] Duplicate Assimp node name '" << nd.m_name << "' — skin binds keep the first occurrence\n";
-        }
-
-        for ( size_t i = 0; i < p_package.m_nodes.size(); ++i )
-        {
-            const TCpuNodeData& nd = p_package.m_nodes[ i ];
-            if ( nd.m_parent >= 0 && static_cast<size_t>( nd.m_parent ) < nodes.size() ) nodes[ static_cast<size_t>( nd.m_parent ) ]->addChild( nodes[ i ] );
-        }
-
-        const std::string& stem = asset->m_name;
-        for ( size_t i = 0; i < p_package.m_nodes.size(); ++i )
-        {
-            const TCpuNodeData& nd    = p_package.m_nodes[ i ];
-            TSceneNode*         tNode = nodes[ i ];
-            for ( uint32_t meshIdx : nd.m_meshIndices )
-            {
-                if ( meshIdx >= asset->m_meshes.size() ) continue;
-                const TCpuMeshData& cpuMesh = p_package.m_meshes[ meshIdx ];
-                const unsigned      matIdx  = cpuMesh.m_materialIndex;
-                TVkMesh*            mesh    = asset->m_meshes[ meshIdx ].get();
-                TVkMaterial*        mat     = ( matIdx < asset->m_materials.size() ) ? asset->m_materials[ matIdx ].get() : nullptr;
-
-                TMeshAssetRef ref{ stem, meshIdx, matIdx };
-                if ( cpuMesh.m_skinned && mesh->isSkinned() )
-                {
-                    std::vector<TSkinJoint> joints;
-                    joints.reserve( cpuMesh.m_boneNames.size() );
-                    for ( size_t b = 0; b < cpuMesh.m_boneNames.size(); ++b )
-                    {
-                        TSkinJoint j{};
-                        j.m_inverseBindMtx = cpuMesh.m_inverseBindMatrices[ b ];
-                        const auto it      = byName.find( cpuMesh.m_boneNames[ b ] );
-                        if ( it != byName.end() )
-                            j.bind( it->second );
-                        else
-                            TLOG_WARN() << "[TGltfLoader] Bone node not found: " << cpuMesh.m_boneNames[ b ] << "\n";
-                        joints.push_back( std::move( j ) );
-                    }
-                    tNode->emplaceComponent<TSkinnedMeshComponent>( ref, mesh, mat, 0, std::move( joints ) );
-                }
-                else
-                {
-                    tNode->emplaceComponent<TMeshComponent>( ref, mesh, mat, 0 );
-                }
-            }
-        }
-
-        return { nodes.front(), std::move( asset ) };
+        asset->m_nodes = std::move( p_package.m_nodes );
+        return asset;
     }
-
-    TLoadResult TGltfLoader::load( const std::string& p_path, TVkGpu& p_gpu, TLevelStore& p_store ) { return uploadGpu( decodeCpu( p_path ), p_gpu, p_store ); }
 }  // namespace Tomos

@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <memory>
+#include <cstdint>
 #include <string>
-#include <unordered_map>
+#include <vector>
 
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/animation/TAnimStateMachine.hh"
@@ -28,16 +28,22 @@ namespace Tomos
         bool                  m_looping         = true;
         bool                  m_playing         = true;
 
-        std::unordered_map<std::string, TSceneNode*> m_jointCache;
-        uint64_t                                     m_jointCacheTopology = 0;  // 0 = never built
-        const TAnimationClip* m_jointsBoundClip     = nullptr;
-        const TAnimationClip* m_jointsBoundFadeClip = nullptr;
+        // Pose layout rebuilt when clip/fade/topology changes (see TAnimationSystem).
+        std::vector<TSceneNode*> m_jointNodes;        // index-aligned pose slots
+        std::vector<uint32_t>    m_toChannelSlots;    // m_clip channel → joint slot
+        std::vector<uint32_t>    m_fromChannelSlots;  // fade clip channel → joint slot
+        uint64_t                 m_jointCacheTopology = 0;  // 0 = never built
+        const TAnimationClip*    m_jointsBoundClip     = nullptr;
+        const TAnimationClip*    m_jointsBoundFadeClip = nullptr;
 
         void invalidateJointCache()
         {
-            m_jointCacheTopology  = 0;
-            m_jointsBoundClip     = nullptr;
-            m_jointsBoundFadeClip = nullptr;
+            m_jointCacheTopology   = 0;
+            m_jointsBoundClip      = nullptr;
+            m_jointsBoundFadeClip  = nullptr;
+            m_jointNodes.clear();
+            m_toChannelSlots.clear();
+            m_fromChannelSlots.clear();
         }
 
         // Weight 0 = fully from, 1 = fully current.
@@ -128,10 +134,19 @@ namespace Tomos
         {
             m_speed   = p_state.m_speed;
             m_looping = p_state.m_looping;
-            if ( p_fadeDuration <= 0.0f || m_clip == nullptr )
-                play( p_state.m_clip, p_restart );
-            else
-                crossfadeTo( p_state.m_clip, p_fadeDuration, p_restart );
+
+            const bool hardCut = p_fadeDuration <= 0.0f || m_clip == nullptr || m_clip == p_state.m_clip;
+            if ( hardCut )
+            {
+                if ( !p_state.m_clipRef.empty() )
+                    play( p_state.m_clipRef, p_state.m_clip, m_boundGeneration, p_restart );
+                else
+                    play( p_state.m_clip, p_restart );
+                return;
+            }
+
+            crossfadeTo( p_state.m_clip, p_fadeDuration, p_restart );
+            if ( !p_state.m_clipRef.empty() ) m_clipRef = p_state.m_clipRef;
         }
 
         static void wrapTime( float& p_time, const TAnimationClip* p_clip, bool p_looping )

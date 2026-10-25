@@ -13,7 +13,6 @@
 
 #include "Tomos/systems/asset/TAssetSystem.hh"
 #include "Tomos/systems/asset/TGltfLoader.hh"
-#include "Tomos/util/memory/THandle.hh"
 
 namespace Tomos
 {
@@ -55,10 +54,11 @@ namespace Tomos
         [[nodiscard]] TAssetLoadStatus   status( TAssetLoadHandle p_handle ) const;
         [[nodiscard]] bool               isReady( TAssetLoadHandle p_handle ) const;
         [[nodiscard]] bool               isFailed( TAssetLoadHandle p_handle ) const;
-        [[nodiscard]] TGpuAsset*         asset( TAssetLoadHandle p_handle );
+        [[nodiscard]] TGpuAsset*  asset( TAssetLoadHandle p_handle );
         [[nodiscard]] std::string error( TAssetLoadHandle p_handle ) const;
 
-        TSceneNode* takeRoot( TAssetLoadHandle p_handle, TScene& p_scene );
+        // Spawn a fresh prefab instance from a Ready handle (may be called repeatedly).
+        TSceneNode* instantiate( TAssetLoadHandle p_handle, TScene& p_scene, TSceneNode* p_parent = nullptr );
 
         using TCompleteFn = std::function<void( TAssetLoadStatus )>;
         void onComplete( TAssetLoadHandle p_handle, TCompleteFn p_fn );
@@ -81,8 +81,6 @@ namespace Tomos
             TAssetLoadStatus            m_status = TAssetLoadStatus::Pending;
             std::string                 m_error;
             TGpuAsset*               m_asset = nullptr;
-            TNodeHandle              m_root{};
-            const TLevelStore*       m_rootStore = nullptr;  // identity only; never dereference
             std::vector<TCompleteFn> m_callbacks;
         };
 

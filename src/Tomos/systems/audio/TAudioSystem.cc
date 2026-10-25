@@ -13,8 +13,9 @@ namespace Tomos
     struct TAudioSystem::TVoice
     {
         ma_sound m_sound{};
-        bool     m_inited  = false;
-        bool     m_started = false;  // true after the first ma_sound_start
+        bool     m_inited     = false;
+        bool     m_started    = false;  // true after the first ma_sound_start
+        bool     m_spatialized = false; // matches create-time MA_SOUND_FLAG_NO_SPATIALIZATION
     };
 
     struct TAudioSystem::TCachedClip
@@ -172,15 +173,25 @@ namespace Tomos
 
         if ( p_comp->m_spatial ) ma_sound_set_attenuation_model( &voice->m_sound, ma_attenuation_model_linear );
 
-        voice->m_inited    = true;
-        m_voices[ p_comp ] = std::move( voice );
+        voice->m_inited      = true;
+        voice->m_spatialized = p_comp->m_spatial;
+        m_voices[ p_comp ]   = std::move( voice );
         return true;
     }
 
     void TAudioSystem::syncVoiceParams( TAudioComponent* p_comp, TSceneNode* p_node )
     {
-        const auto it = m_voices.find( p_comp );
+        auto it = m_voices.find( p_comp );
         if ( it == m_voices.end() || !it->second || !it->second->m_inited ) return;
+
+        // Spatialization is a create-time flag — recreate the voice on live toggle.
+        if ( it->second->m_spatialized != p_comp->m_spatial )
+        {
+            destroyVoice( p_comp );
+            if ( !ensureVoice( p_comp ) ) return;
+            it = m_voices.find( p_comp );
+            if ( it == m_voices.end() || !it->second || !it->second->m_inited ) return;
+        }
 
         ma_sound& sound = it->second->m_sound;
         ma_sound_set_volume( &sound, p_comp->m_volume );
@@ -226,6 +237,8 @@ namespace Tomos
             if ( ac->m_volume <= 0.0f )
             {
                 destroyVoice( ac );
+                // One-shots must not restart from 0 when volume returns.
+                if ( !ac->m_looping ) ac->m_playing = false;
                 continue;
             }
 
@@ -238,6 +251,8 @@ namespace Tomos
                 if ( distance > maxDist )
                 {
                     destroyVoice( ac );
+                    // One-shots must not restart from 0 when re-entering range.
+                    if ( !ac->m_looping ) ac->m_playing = false;
                     continue;
                 }
 

@@ -5,12 +5,15 @@
 #include <vector>
 
 #include "Tomos/systems/TSystem.hh"
+#include "Tomos/systems/asset/TAssetHandles.hh"
 #include "Tomos/systems/particle/TParticleEmitterComponent.hh"
 
 namespace Tomos
 {
     class TAnimatedTextureSystem;
+    class TScene;
     class TSceneNode;
+    class TVkGpu;
     class TVkImage;
     struct TFrameState;
 
@@ -22,6 +25,9 @@ namespace Tomos
     public:
         TParticleSystem();
 
+        void setScene( TScene* p_scene ) { m_scene = p_scene; }
+        void setGpu( TVkGpu* p_gpu ) { m_gpu = p_gpu; }
+
         void componentCreated( TSceneNode& p_node, TComponent& p_component ) override;
         void componentDestroyed( TSceneNode& p_node, TComponent& p_component ) override;
 
@@ -32,13 +38,19 @@ namespace Tomos
     private:
         [[nodiscard]] size_t   computeTextureFingerprint() const;
         void                   syncTextureSlots();
+        void                   wipeTextureTable();
+        void                   syncBagGeneration();
         [[nodiscard]] uint32_t textureIndex( const TVkImage* p_texture );
+
+        TScene* m_scene = nullptr;
+        TVkGpu* m_gpu   = nullptr;
 
         std::unordered_map<TParticleEmitterComponent*, TSceneNode*> m_emitters;
         std::vector<const TVkImage*>                                m_textures;
         std::unordered_map<const TVkImage*, uint32_t>               m_texToIndex;
         std::vector<uint32_t>                                       m_freeSlots;
         std::optional<size_t>                                       m_lastTextureFingerprint;
+        TResourceGeneration                                         m_bagGen         = 0;
         bool                                                        m_overflowWarned = false;
     };
 }  // namespace Tomos

@@ -84,6 +84,9 @@ namespace Tomos
         // forward pass but still rendered into shadow maps (off-screen
         // geometry must keep casting shadows into the visible scene).
         bool m_visible = true;
+        // True only when this draw has a non-empty bone palette and the mesh
+        // has joint/weight buffers — shadow and forward both key off this.
+        bool m_skinned = false;
     };
 
     struct alignas( 16 ) TSpriteData
@@ -206,6 +209,7 @@ namespace Tomos
         float                      m_near{ 0.1f };
         float                      m_far{ 1000.0f };
         float                      m_time{ 0.0f };  // sim elapsed (TTime::elapsed)
+        float                      m_dt{ 0.0f };  // wall-clock frame dt (post / temporal)
         float                      m_particleDt{ 0.0f };  // sim step for GPU particles
         TDebugView                 m_debugMode{ TDebugView::None };
         uint32_t                   m_meshesTotal{ 0 };  // before frustum cull

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -15,7 +17,31 @@
 
 namespace Tomos
 {
-    // Named glTF package — sole owner of meshes/materials/textures/clips.
+    class TVkGpu;
+    class TSceneNode;
+    class TLevelStore;
+
+    // Host-side node template retained on TGpuAsset for instantiate().
+    struct TCpuNodeData
+    {
+        std::string           m_name;
+        int32_t               m_parent = -1;
+        glm::vec3             m_translation{ 0.0f };
+        glm::quat             m_rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+        glm::vec3             m_scale{ 1.0f };
+        std::vector<uint32_t> m_meshIndices;
+    };
+
+    // Per-mesh skin/material binding data (parallel to TGpuAsset::m_meshes).
+    struct TGpuMeshBinding
+    {
+        uint32_t                 m_materialIndex = 0;
+        bool                     m_skinned       = false;
+        std::vector<std::string> m_boneNames;
+        std::vector<glm::mat4>   m_inverseBindMatrices;
+    };
+
+    // Named glTF package — sole owner of meshes/materials/textures/clips + prefab template.
     // Ownership split: see TAssetHandles.hh.
     struct TGpuAsset
     {
@@ -27,6 +53,8 @@ namespace Tomos
         std::vector<std::unique_ptr<TVkMaterial>>    m_materials;
         std::vector<std::unique_ptr<TVkImage>>       m_textures;
         std::vector<std::unique_ptr<TAnimationClip>> m_clips;
+        std::vector<TCpuNodeData>                    m_nodes;
+        std::vector<TGpuMeshBinding>                 m_meshBindings;
 
         [[nodiscard]] const TVkMesh*        mesh( uint32_t p_idx ) const { return m_meshes.at( p_idx ).get(); }
         [[nodiscard]] const TVkMaterial*    material( uint32_t p_idx ) const { return m_materials.at( p_idx ).get(); }
@@ -38,6 +66,9 @@ namespace Tomos
             TLOG_WARN() << "[TGpuAsset] Clip not found: '" << p_name << "' in asset '" << m_name << "'";
             return nullptr;
         }
+
+        // Spawn a fresh node hierarchy into p_store (optionally parented). Safe to call repeatedly.
+        TSceneNode* instantiate( TLevelStore& p_store, TSceneNode* p_parent = nullptr, TResourceGeneration p_generation = 0 ) const;
     };
 
     // Global GPU asset registry (not an ECS system). Do not put sprite/particle
@@ -62,41 +93,13 @@ namespace Tomos
         // Bumps on clear and asset replace; compare against m_boundGeneration.
         [[nodiscard]] TResourceGeneration generation() const { return m_generation; }
 
-        // Replaces same name (generation bump) — callers with cached pointers must rebind.
-        void registerAsset( std::unique_ptr<TGpuAsset> p_asset )
-        {
-            if ( p_asset == nullptr ) return;
+        // Registers by m_name. Refuses same-name replace unless p_replace (generation bump on replace).
+        // When p_gpu is set, displaced GPU objects are retired instead of destroyed immediately.
+        // Success: moves from p_asset, returns the registered pointer. Refuse: leaves p_asset owned, returns nullptr.
+        [[nodiscard]] TGpuAsset* registerAsset( std::unique_ptr<TGpuAsset>& p_asset, TVkGpu* p_gpu = nullptr, bool p_replace = false );
 
-            if ( p_asset->m_id.empty() )
-            {
-                if ( !p_asset->m_sourcePath.empty() )
-                    p_asset->m_id = makeStableId( p_asset->m_sourcePath );
-                else
-                    p_asset->m_id = p_asset->m_name;
-            }
-
-            if ( !p_asset->m_sourcePath.empty() )
-            {
-                const std::string normalized = makeStableId( p_asset->m_sourcePath );
-                if ( !normalized.empty() ) p_asset->m_sourcePath = normalized;
-            }
-
-            const std::string name = p_asset->m_name;
-            if ( name.empty() ) throw std::runtime_error( "[TAssetSystem] Cannot register asset with empty name" );
-
-            if ( m_assets.contains( name ) )
-            {
-                TLOG_WARN() << "[TAssetSystem] Replacing asset '" << name << "' (generation bump)";
-                erasePathIndexFor( name );
-                bumpGeneration();
-            }
-            // Drop any alias that would collide with this owned name.
-            m_aliases.erase( name );
-
-            TGpuAsset* raw   = p_asset.get();
-            m_assets[ name ] = std::move( p_asset );
-            indexPaths( *raw );
-        }
+        // Retire GPU objects then drop an asset that was never registered (or failed register).
+        void discardUnregistered( std::unique_ptr<TGpuAsset> p_asset, TVkGpu* p_gpu );
 
         // Make p_name resolve to an already-registered asset (scene load under alternate name).
         void aliasAs( const std::string& p_name, TGpuAsset& p_asset )
@@ -135,14 +138,8 @@ namespace Tomos
             return *ptr;
         }
 
-        // Must run before VkDevice destruction.
-        void clear()
-        {
-            if ( !m_assets.empty() ) bumpGeneration();
-            m_aliases.clear();
-            m_byPath.clear();
-            m_assets.clear();
-        }
+        // Must run before VkDevice destruction. Retires GPU objects when p_gpu is set.
+        void clear( TVkGpu* p_gpu = nullptr );
 
         [[nodiscard]] std::vector<std::string> assetNames() const
         {

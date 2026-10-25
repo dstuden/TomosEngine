@@ -1,19 +1,22 @@
 #include "Tomos/systems/mesh/TMeshSystem.hh"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <tuple>
 #include <vector>
 
 #include "Tomos/core/scene/TScene.hh"
-#include "Tomos/systems/camera/TCameraSystem.hh"
 #include "Tomos/core/scene/TSceneNode.hh"
+#include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/gpu/TGpuEnums.hh"
 #include "Tomos/gpu/TRenderLimits.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/gpu/vulkan/TVkMaterial.hh"
 #include "Tomos/gpu/vulkan/TVkMesh.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
+#include "Tomos/systems/asset/TAssetSystem.hh"
+#include "Tomos/systems/camera/TCameraSystem.hh"
 #include "Tomos/util/logger/TLogger.hh"
 #include "Tomos/util/math/TFrustum.hh"
 #include "Tomos/util/memory/TArenaAllocator.hh"
@@ -21,6 +24,8 @@
 
 namespace Tomos
 {
+    TMeshSystem::~TMeshSystem() { clearOverrideMaterials(); }
+
     namespace
     {
         struct TPendingDraw
@@ -31,6 +36,7 @@ namespace Tomos
             bool               m_castShadow = true;
             bool               m_visible    = true;
             bool               m_blend      = false;
+            bool               m_skinned    = false;
         };
 
         // Opaque/mask batch key.  Blend draws stay one-instance so the forward
@@ -38,10 +44,56 @@ namespace Tomos
         auto batchKey( const TPendingDraw& p_d )
         {
             return std::tuple{ p_d.m_blend, reinterpret_cast<uintptr_t>( p_d.m_mesh ), reinterpret_cast<uintptr_t>( p_d.m_material ), p_d.m_castShadow,
-                               p_d.m_visible };
+                               p_d.m_visible, p_d.m_skinned };
         }
 
-        bool meshIntersectsFrustum( const TMeshComponent& p_mc, const TSceneNode& p_node, const glm::vec4 p_planes[ 6 ] )
+        float maxScaleOf( const glm::mat4& p_m )
+        {
+            return std::max( glm::length( glm::vec3( p_m[ 0 ] ) ), std::max( glm::length( glm::vec3( p_m[ 1 ] ) ), glm::length( glm::vec3( p_m[ 2 ] ) ) ) );
+        }
+
+        // Sphere at mesh-node origin covering joints; inflate by scaled bind
+        // half-diagonal so surface past joints stays inside.
+        void storeSkinnedCullSphere( const TSkinnedMeshComponent& p_sk, const TSceneNode& p_node, float p_maxDistSq )
+        {
+            const glm::mat4& world  = p_node.m_transform.getGlobalMatrix();
+            float            radius = std::sqrt( p_maxDistSq );
+            if ( p_sk.m_mesh != nullptr && p_sk.m_mesh->m_aabb.valid() )
+            {
+                const glm::vec3 ext = p_sk.m_mesh->m_aabb.m_max - p_sk.m_mesh->m_aabb.m_min;
+                radius += 0.5f * glm::length( ext ) * maxScaleOf( world );
+            }
+            p_sk.m_cullCenter = glm::vec3( world[ 3 ] );
+            p_sk.m_cullRadius = radius;
+        }
+
+        // Skinned verts are joint-world; bind AABB × mesh-node pops when the
+        // skeleton root diverges. Used when lateUpdate has not warmed the cache.
+        void refreshSkinnedCullSphere( const TSkinnedMeshComponent& p_sk, const TSceneNode& p_node )
+        {
+            const TLevelStore* store  = p_node.store();
+            const glm::vec3    center = glm::vec3( p_node.m_transform.getGlobalMatrix()[ 3 ] );
+
+            float maxDistSq = 0.0f;
+            bool  anyJoint  = false;
+            for ( const TSkinJoint& joint : p_sk.m_joints )
+            {
+                const TSceneNode* jn = joint.liveNode( store );
+                if ( jn == nullptr ) continue;
+                anyJoint              = true;
+                const glm::vec3 delta = glm::vec3( jn->m_transform.getGlobalMatrix()[ 3 ] ) - center;
+                maxDistSq             = std::max( maxDistSq, glm::dot( delta, delta ) );
+            }
+
+            if ( !anyJoint )
+            {
+                p_sk.m_cullRadius = -1.0f;
+                return;
+            }
+            storeSkinnedCullSphere( p_sk, p_node, maxDistSq );
+        }
+
+        bool staticMeshIntersectsFrustum( const TMeshComponent& p_mc, const TSceneNode& p_node, const glm::vec4 p_planes[ 6 ] )
         {
             if ( p_mc.m_mesh == nullptr || !p_mc.m_mesh->m_aabb.valid() ) return true;
             const TAABB worldAabb = p_mc.m_mesh->m_aabb.transformed( p_node.m_transform.getGlobalMatrix() );
@@ -60,6 +112,23 @@ namespace Tomos
     void TMeshSystem::componentDestroyed( TSceneNode& /*p_node*/, TComponent& p_component )
     {
         auto& mc = dynamic_cast<TMeshComponent&>( p_component );
+
+        // Drop bag texture borrows before the component slot is recycled.
+        if ( m_scene != nullptr && m_gpu != nullptr )
+        {
+            TSceneResourceBag& bag = m_scene->resources();
+            if ( mc.m_baseOverrideImage != nullptr )
+            {
+                bag.releaseTexture( *m_gpu, mc.m_baseOverrideImage );
+                mc.m_baseOverrideImage = nullptr;
+            }
+            if ( mc.m_emissionOverrideImage != nullptr )
+            {
+                bag.releaseTexture( *m_gpu, mc.m_emissionOverrideImage );
+                mc.m_emissionOverrideImage = nullptr;
+            }
+        }
+
         m_meshes.erase( &mc );
 
         if ( auto* sk = dynamic_cast<TSkinnedMeshComponent*>( &mc ) ) m_skinned.erase( std::remove( m_skinned.begin(), m_skinned.end(), sk ), m_skinned.end() );
@@ -93,18 +162,74 @@ namespace Tomos
             const auto  ownerIt = m_meshes.find( sk );
             TSceneNode* owner   = ownerIt != m_meshes.end() ? ownerIt->second : nullptr;
 
-            if ( haveFrustum && !sk->m_castShadow && owner != nullptr && !meshIntersectsFrustum( *sk, *owner, planes ) ) continue;
+            // Prior-frame sphere — O(1) early-out; no joint walk just to skip work.
+            if ( haveFrustum && !sk->m_castShadow && owner != nullptr && sk->m_cullRadius >= 0.0f &&
+                 !sphereIntersectsFrustum( sk->m_cullCenter, sk->m_cullRadius, planes ) )
+                continue;
 
-            TLevelStore* store = owner != nullptr ? owner->store() : nullptr;
+            TLevelStore*     store  = owner != nullptr ? owner->store() : nullptr;
+            const glm::vec3  center = owner != nullptr ? glm::vec3( owner->m_transform.getGlobalMatrix()[ 3 ] ) : glm::vec3( 0.0f );
+            float            maxDistSq = 0.0f;
+            bool             anyJoint  = false;
+
             for ( uint32_t i = 0; i < static_cast<uint32_t>( sk->m_joints.size() ); ++i )
             {
                 TSkinJoint* joint     = &sk->m_joints[ i ];
                 TSceneNode* jointNode = joint->resolve( store );
                 if ( jointNode == nullptr ) continue;
 
-                sk->m_boneMatrices[ i ] = jointNode->m_transform.getGlobalMatrix() * joint->m_inverseBindMtx;
+                const glm::mat4& jWorld = jointNode->m_transform.getGlobalMatrix();
+                sk->m_boneMatrices[ i ]  = jWorld * joint->m_inverseBindMtx;
+
+                if ( owner != nullptr )
+                {
+                    anyJoint              = true;
+                    const glm::vec3 delta = glm::vec3( jWorld[ 3 ] ) - center;
+                    maxDistSq             = std::max( maxDistSq, glm::dot( delta, delta ) );
+                }
+            }
+
+            if ( owner == nullptr || !anyJoint )
+            {
+                sk->m_cullRadius = -1.0f;
+                continue;
+            }
+            storeSkinnedCullSphere( *sk, *owner, maxDistSq );
+        }
+    }
+
+    void TMeshSystem::clearOverrideMaterials() const
+    {
+        if ( m_gpu != nullptr )
+        {
+            for ( auto& entry : m_overrideMaterials )
+            {
+                if ( entry.second ) entry.second->retireInto( *m_gpu );
             }
         }
+        m_overrideMaterials.clear();
+    }
+
+    void TMeshSystem::syncOverrideCache() const
+    {
+        const TResourceGeneration bagGen   = ( m_scene != nullptr ) ? m_scene->resources().generation() : m_overrideBagGen;
+        const TResourceGeneration assetGen = ( m_assets != nullptr ) ? m_assets->generation() : m_overrideAssetGen;
+        if ( bagGen == m_overrideBagGen && assetGen == m_overrideAssetGen ) return;
+
+        // Drop material clones keyed by (possibly retired) base/override image pointers.
+        // Null component override borrows on bag bump (images already retired — no releaseTexture).
+        if ( bagGen != m_overrideBagGen )
+        {
+            for ( const auto& [ mc, node ] : m_meshes )
+            {
+                ( void ) node;
+                mc->m_baseOverrideImage     = nullptr;
+                mc->m_emissionOverrideImage = nullptr;
+            }
+        }
+        clearOverrideMaterials();
+        m_overrideBagGen    = bagGen;
+        m_overrideAssetGen = assetGen;
     }
 
     const TVkMaterial* TMeshSystem::materialFor( const TMeshComponent& p_mc ) const
@@ -119,9 +244,9 @@ namespace Tomos
         TVkGpu* gpu = m_gpu;
         if ( gpu == nullptr ) return p_mc.m_material;
 
-        TVkMaterialDesc desc = p_mc.m_material->makeDesc( p_mc.m_baseOverrideImage, p_mc.m_emissionOverrideImage );
-        auto            mat  = std::make_unique<TVkMaterial>( gpu->device(), gpu->physDevice(), gpu->descPool(), gpu->layouts().m_material, desc );
-        const TVkMaterial* raw = mat.get();
+        TVkMaterialDesc    desc = p_mc.m_material->makeDesc( p_mc.m_baseOverrideImage, p_mc.m_emissionOverrideImage );
+        auto               mat  = std::make_unique<TVkMaterial>( gpu->device(), gpu->physDevice(), gpu->descPool(), gpu->layouts().m_material, desc );
+        const TVkMaterial* raw  = mat.get();
         m_overrideMaterials.emplace( key, std::move( mat ) );
         return raw;
     }
@@ -129,6 +254,9 @@ namespace Tomos
     void TMeshSystem::populate( TFrameState& p_state ) const
     {
         TOMOS_HEAP_PROBE( "mesh.populate" );
+
+        // Once per frame — not per mesh. Drops clones whose base/override pointers died.
+        syncOverrideCache();
 
         p_state.m_drawCalls.clear();
         p_state.m_instances.clear();
@@ -154,14 +282,30 @@ namespace Tomos
                 break;
             }
 
+            // Hot path: rebind/null borrows when assets were replaced or cleared.
+            if ( m_assets != nullptr ) ( void ) mc->rebind( *m_assets );
+
             const TVkMaterial* material = materialFor( *mc );
             if ( mc->m_mesh == nullptr || material == nullptr ) continue;
             ++p_state.m_meshesTotal;
 
             const glm::mat4& world = node->m_transform.getGlobalMatrix();
 
+            // One RTTI lookup per mesh — feeds cull path and bone upload.
+            const auto* sk = dynamic_cast<const TSkinnedMeshComponent*>( mc );
+
             bool visible = true;
-            if ( mc->m_mesh->m_aabb.valid() ) visible = meshIntersectsFrustum( *mc, *node, planes );
+            if ( sk != nullptr )
+            {
+                // Prefer sphere left by lateUpdate (same-frame in sim and edit).
+                // Refresh only when unknown (first frame / never warmed).
+                if ( sk->m_cullRadius < 0.0f ) refreshSkinnedCullSphere( *sk, *node );
+                visible = sk->m_cullRadius < 0.0f || sphereIntersectsFrustum( sk->m_cullCenter, sk->m_cullRadius, planes );
+            }
+            else
+            {
+                visible = staticMeshIntersectsFrustum( *mc, *node, planes );
+            }
 
             if ( !visible )
             {
@@ -179,7 +323,7 @@ namespace Tomos
             item.m_instance.m_transform    = world;
             item.m_instance.m_invTransform = node->m_transform.getGlobalInvMatrix();
 
-            if ( auto* sk = dynamic_cast<TSkinnedMeshComponent*>( mc ) )
+            if ( sk != nullptr )
             {
                 const auto count = static_cast<uint32_t>( sk->m_boneMatrices.size() );
                 if ( count > 0 )
@@ -197,6 +341,10 @@ namespace Tomos
                 }
             }
 
+            // Skinned pipeline only when bones were uploaded. Plain TMeshComponent
+            // on a skinned mesh stays static (shadow must not read garbage bones).
+            item.m_skinned = item.m_instance.m_boneCount > 0 && mc->m_mesh->isSkinned() && mc->m_mesh->m_weights;
+
             pending.push_back( item );
         }
 
@@ -212,6 +360,7 @@ namespace Tomos
             dc.m_instanceCount  = p_count;
             dc.m_castShadow     = p_proto.m_castShadow;
             dc.m_visible        = p_proto.m_visible;
+            dc.m_skinned        = p_proto.m_skinned;
             p_state.m_drawCalls.push_back( dc );
         };
 

@@ -22,12 +22,12 @@ namespace Tomos
 
     static bool isHostVisible( TBufUsage p_usage )
     {
-        return ( p_usage & TBufUsage::Uniform ) || ( p_usage & TBufUsage::Storage ) || ( p_usage & TBufUsage::Staging );
+        return ( p_usage & TBufUsage::Uniform ) || ( p_usage & TBufUsage::Staging ) || ( p_usage & TBufUsage::HostVisible );
     }
 
     static bool isPersistentlyMapped( TBufUsage p_usage )
     {
-        return ( p_usage & TBufUsage::Uniform ) || ( p_usage & TBufUsage::Storage );
+        return ( p_usage & TBufUsage::Uniform ) || ( p_usage & TBufUsage::Staging ) || ( p_usage & TBufUsage::HostVisible );
     }
 
     TVkBuffer::TVkBuffer( VkDevice p_device, VkPhysicalDevice p_physDevice, size_t p_size, TBufUsage p_usage ) :
@@ -44,8 +44,7 @@ namespace Tomos
         VkMemoryRequirements memReq{};
         vkGetBufferMemoryRequirements( m_device, m_buffer, &memReq );
 
-        // Host-visible buffers (uniforms, storage, upload staging) use coherent memory.
-        // Vertex / index buffers use device-local memory.
+        // Host-visible: Uniform, Staging, or Storage|HostVisible. Plain Storage is device-local.
         const bool            hostVisible = isHostVisible( p_usage );
         VkMemoryPropertyFlags props =
                 hostVisible ? ( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -92,6 +91,8 @@ namespace Tomos
     void TVkBuffer::upload( const void* p_data, size_t p_offset, size_t p_size ) const
     {
         if ( !isHostVisible( m_usage ) ) throw std::runtime_error( "[TVkBuffer] Cannot upload — buffer is not host-visible" );
+        if ( p_data == nullptr ) throw std::runtime_error( "[TVkBuffer] Cannot upload — data is null" );
+        if ( p_offset + p_size > m_size ) throw std::runtime_error( "[TVkBuffer] Cannot upload — range exceeds buffer size" );
 
         if ( m_mapped != nullptr )
         {

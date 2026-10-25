@@ -23,7 +23,7 @@
 #include "Tomos/systems/sprite/TSpriteComponent.hh"
 #include "Tomos/ui/editor/TAssetBrowserPanel.hh"
 #include "Tomos/ui/editor/TSceneEditorContext.hh"
-#include "Tomos/util/image/TAnimatedTexture.hh"
+#include "Tomos/systems/texture/TAnimatedTexture.hh"
 #include "Tomos/util/reflect/TReflectEnum.hh"
 #include "Tomos/util/reflect/TReflectImGui.hh"
 
@@ -48,7 +48,7 @@ namespace Tomos
             p_ref.m_path = anim->path();
         }
 
-        void editTexturePath( TSceneEditorContext& p_ctx, const TVkImage*& p_tex, TBagTextureRef* p_pathRef, TBagAnimatedTextureRef& p_animRef,
+        void editTexturePath( TSceneEditorContext& p_ctx, const TVkImage*& p_tex, TBagAnimatedTextureRef& p_animRef,
                               const char* p_label = "Texture path" )
         {
             std::string texPath = p_animRef.m_path;
@@ -63,9 +63,7 @@ namespace Tomos
                 if ( p_ctx.m_bag != nullptr && TApplication::get().gpu() != nullptr )
                 {
                     p_animRef.m_path = pathBuf;
-                    p_tex            = p_ctx.m_bag->resolveTexture( *TApplication::get().gpu(), pathBuf, p_animRef );
-                    if ( p_pathRef != nullptr ) p_pathRef->m_path = pathBuf;
-                    if ( auto* anim = p_ctx.m_bag->findAnimatedTexture( p_tex ) ) anim->applyOpts( p_animRef );
+                    p_ctx.m_bag->bindTexture( *TApplication::get().gpu(), p_tex, p_animRef );
                 }
             }
             ImGui::Text( "Texture: %s", p_tex ? "bound" : "nullptr" );
@@ -174,8 +172,11 @@ namespace Tomos
                     }
                     if ( changed )
                     {
-                        p_mesh.m_mesh     = meshCount > 0 ? asset->mesh( static_cast<uint32_t>( meshIdx ) ) : nullptr;
-                        p_mesh.m_material = matCount > 0 ? asset->material( static_cast<uint32_t>( matIdx ) ) : nullptr;
+                        TMeshAssetRef newRef{ names[ static_cast<size_t>( assetIdx ) ], static_cast<uint32_t>( meshIdx ),
+                                              static_cast<uint32_t>( matIdx ) };
+                        const TVkMesh*     mesh = meshCount > 0 ? asset->mesh( static_cast<uint32_t>( meshIdx ) ) : nullptr;
+                        const TVkMaterial* mat  = matCount > 0 ? asset->material( static_cast<uint32_t>( matIdx ) ) : nullptr;
+                        p_mesh.bind( std::move( newRef ), mesh, mat, assets.generation() );
                     }
                 }
             }
@@ -276,14 +277,14 @@ namespace Tomos
             ImGui::DragFloat2( "UV min", &p_spr.m_uvMin.x, 0.01f );
             ImGui::DragFloat2( "UV max", &p_spr.m_uvMax.x, 0.01f );
             ImGui::Checkbox( "Visible", &p_spr.m_visible );
-            editTexturePath( p_ctx, p_spr.m_texture, &p_spr.m_textureRef, p_spr.m_animRef );
+            editTexturePath( p_ctx, p_spr.m_texture, p_spr.m_animRef );
         }
 
         void editParticle( TParticleEmitterComponent& p_p, TSceneEditorContext& p_ctx )
         {
             Reflect::editFields( p_p );
             if ( ImGui::Button( "Burst 200" ) ) p_p.burst( 200 );
-            editTexturePath( p_ctx, p_p.m_texture, nullptr, p_p.m_animRef );
+            editTexturePath( p_ctx, p_p.m_texture, p_p.m_animRef );
         }
 
         void editAudio( TAudioComponent& p_a, TSceneEditorContext& p_ctx )
@@ -457,6 +458,7 @@ namespace Tomos
         {
             for ( const auto& info : TComponentRegistry::get().types() )
             {
+                if ( !info.m_create ) continue;
                 if ( ImGui::Selectable( info.m_label.c_str() ) )
                 {
                     if ( auto comp = TComponentRegistry::get().createDefault( info.m_type ) ) node->addComponent( std::move( comp ) );

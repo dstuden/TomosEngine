@@ -32,7 +32,7 @@ TSceneLayer::onRender          (populate TFrameState, then gpu->render)
         ↓
 TVkClusteredRenderer::render   (shadow → cluster cull → forward+sprites → particle sim+draw → HDR)
         ↓
-TPostStack                     (SAO / fog / bloom → tonemap → swapchain or editor scene color)
+TPostStack                     (fog / bloom → tonemap → swapchain or editor scene color)
         ↓
 UI overlays (TUiLayer: ImGui into the same command buffer)
         ↓
@@ -40,8 +40,9 @@ TVkGpu::endFrame               (present)
 ```
 
 If you remember only one rule: **the renderer only sees `TFrameState`.**  
-Systems fill that struct in `onRender` (after `startFrame` uploads last frame’s
-copy). Draw-call lists use the fresh CPU state; GPU buffers lag by one frame.
+Systems fill that struct in `onRender`. `TVkGpu::render()` then uploads those
+buffers on the same frame (host memcpy into the current FIF slot) before
+recording. There is no intentional one-frame CPU→GPU lag on draw lists.
 
 ---
 
@@ -100,10 +101,34 @@ children live in the scene’s `TLevelStore`.
 - On `switchPoint` / shutdown `TScene::clearLevel()` deactivates, destroys every
   node and component and resets the store in bulk.
 
-Async glTF upload builds nodes into the active scene's store on the main thread
+### Destroy / lifetime checklist
+
+1. **Free nodes with `store.destroyNode(handle)`** — `removeChild` only detaches;
+   orphans stay alive until destroy / `clearChildren` / `clearLevel`.
+2. **Destroy is post-order** (leaves first) so children never observe a freed
+   `m_parent` mid-walk.
+3. **Prefer handles across frames** — `store.getNode(handle)`; skin joints use
+   `TSkinJoint::liveNode` / `resolve`. Raw `TSceneNode*` / `TComponent*` are
+   observers that die under you.
+4. **Bag texture borrows** — sprites / particles / mesh overrides call
+   `releaseTexture` in `componentDestroyed`. On bag `generation()` bump, systems
+   null leftover borrows (images already retired).
+5. **Mesh/clip asset borrows** — `TMeshComponent::rebind` / animator `rebind` run
+   from populate when `assets.generation()` mismatches; null on failed resolve.
+6. **Scene switch / reload order** — `waitIdle` → destroy components (releases
+   borrows) → `resources().clear(gpu)` → (optional) new scene. Do not clear the
+   bag while components still hold `TVkImage*`.
+7. **Editor** — resolve `TScene` / bag from `sceneManager()` each UI tick; selection
+   clears on switch.
+8. **GPU** — retire ring for destroyed buffers/images/sets; per-FIF shadows,
+   particle SSBOs, bloom mips, HDR/depth, sceneColor; material UBOs are per-FIF;
+   animated textures fence-gate `updateImage` so in-flight frames keep sampling
+   prior contents; upload batches signal semaphores that render waits on.
+
+Async glTF decode runs on a worker; GPU upload + registry happen on the main thread
 during `TAssetLoadQueue::tick(scene)` — workers never touch the frame or level
-arenas. Claim the built hierarchy with `takeRoot(handle, scene)`; it returns null if
-the scene was switched in between.
+arenas. `tick` does **not** spawn nodes; call `instantiate(handle, scene, parent)`
+(or `TGpuAsset::instantiate`) any number of times after Ready.
 
 GPU resources stay on their own rules (upload ring, particle freelist, soft caps in
 `TRenderLimits.hh`) — not CPU arenas.
@@ -149,7 +174,7 @@ flowchart TB
     FW[forward / skinned.vert + forward.frag]
     SP[sprite.vert / sprite.frag]
     PT[particle_sim.comp + particle.vert/frag]
-    PS[TPostStack SAO fog bloom tonemap]
+    PS[TPostStack fog bloom tonemap]
   end
 
   SA --> SL
@@ -217,7 +242,7 @@ sequenceDiagram
   L->>FS: Camera / Mesh / Light / Sprite / Particle populate()
   Note over L,FS: picks up same-frame editor TRS edits
   L->>G: gpu.render()
-  G->>R: shadow / cluster / forward / sprites / particles / post
+  G->>R: shadow / cluster / forward+sprites / particles / post
   O->>O: TUiLayer onRender → UI into same cmd buffer
   G->>G: endFrame (submit + present)
 ```
@@ -282,19 +307,25 @@ Source of truth for the shared CPU↔GPU types:
 
 
 The **upload ring** is three `TVkUploadSlot`s (one per frame in flight), each
-with its own command buffer, fence and list of staging buffers.
+with its own command buffer, fence, and a fixed 4 MiB persistently mapped
+bump-allocated staging buffer. Copies that fit are packed into the ring;
+oversized or non-fitting copies use one-shot staging kept in `m_overflow`
+until the slot's fence signals (the ring size is never permanently grown).
 `beginUploadBatch` claims the current slot, waiting on its fence only if that
-slot is still in flight; `endUploadBatch` submits to the graphics queue and
-returns immediately, then advances to the next slot. Staging buffers live on the
-slot until its fence signals, and `startFrame` polls the fences to release them
+slot is still in flight; `endUploadBatch` submits only when work was recorded,
+then advances to the next slot. `startFrame` polls fences to drop overflow
 early.
 
 Nothing waits for a transfer before rendering because the uploads and the frame's
-draws go to the same queue: the layout/access barriers recorded in the upload
-command buffer also apply to work submitted after it. If you ever submit uploads
-on a dedicated transfer queue, that guarantee disappears and you will need a
-semaphore. `VkUtil::immediateSubmit` remains the synchronous escape hatch for
-one-off work outside the frame loop.
+draws go to the same queue. `uploadImage` / `updateImage` record per-image layout
+barriers; when a batch recorded `uploadBuffer` copies, `endUploadBatch` also
+records a global `TRANSFER` → vertex-input / index-input / vertex / fragment /
+compute memory barrier so those copies are visible to later same-queue work.
+(Image layout barriers alone never covered buffer uploads; image-only batches
+skip the global barrier.) If you ever submit uploads on a dedicated transfer
+queue, that guarantee disappears and you will need a semaphore.
+`VkUtil::immediateSubmit` remains the synchronous escape hatch for one-off work
+outside the frame loop.
 
 ### Transforms — locals, cached globals, `worldMatrix()`
 
@@ -352,9 +383,13 @@ public:
         TSceneLayer::onAttach();
 
         auto* gpu = TApplication::get().gpu();  // already TVkGpu*
-        auto result = TGltfLoader::load("assets/level.glb", *gpu, scene().store());
-        TApplication::get().assetSystem().registerAsset(std::move(result.m_asset));
-        if ( result.m_root ) scene().addChild( result.m_root );
+        auto  pkg = TGltfLoader::decodeCpu( "assets/level.glb" );
+        auto  asset = TGltfLoader::uploadGpu( std::move( pkg ), *gpu );
+        TGpuAsset* registered = TApplication::get().assetSystem().registerAsset( asset, gpu );
+        if ( registered == nullptr )
+            throw std::runtime_error( "failed to register level.glb" );
+        if ( TSceneNode* root = registered->instantiate( scene().store(), &scene() ) )
+            (void)root;
 
         // spawn camera, lights, scripts…
     }
@@ -457,7 +492,7 @@ Hierarchy matters: a flashlight parented under the camera moves with it automati
 `TProjection::Orthographic` + `m_orthoHalfHeight`.
 - After GLM `perspective` / `ortho`, Tomos flips `proj[1][1] *= -1` for Vulkan
 NDC (Y down). Depth is **0 → 1** (`GLM_FORCE_DEPTH_ZERO_TO_ONE` in CMake).
-Frustum extraction, SAO, and fog all assume that convention — do not drop
+Frustum extraction and fog all assume that convention — do not drop
 either without updating `TFrustum.hh` and the post shaders.
 - Defaults are near `0.1` / far `1000`; A typical game uses a tighter near (`0.05`).
 
@@ -466,25 +501,30 @@ either without updating `TFrustum.hh` and the post shaders.
 ### Loading a glTF / GLB
 
 ```cpp
-auto result = TGltfLoader::load(path, *gpu, scene().store());
-app.assetSystem().registerAsset(std::move(result.m_asset)); // keeps GPU resources alive
-if ( result.m_root ) scene().addChild( result.m_root );      // places the hierarchy
+auto       pkg  = TGltfLoader::decodeCpu( path );
+auto       owned = TGltfLoader::uploadGpu( std::move( pkg ), *gpu );
+TGpuAsset* asset = app.assetSystem().registerAsset( owned, gpu ); // keeps GPU alive
+if ( asset == nullptr ) { /* name clash without p_replace */ }
+TSceneNode* root = asset->instantiate( scene().store(), &scene() ); // places the hierarchy
+// Or, for a second copy later: asset->instantiate( scene().store(), &parent );
 ```
 
-The loader creates meshes, materials, textures (with a full **mip chain** generated on
-upload), and a node tree with
-`TMeshComponent`s (or `TSkinnedMeshComponent` when the mesh has bones).
-Animation clips are stored on `TGpuAsset::m_clips`. It does **not** create
-cameras or lights from the file — you add those in code.
+`decodeCpu` is Assimp/stb only (worker-safe). `uploadGpu` builds meshes/materials/
+textures (mip chain on upload) and retains the node/skin template on `TGpuAsset`
+without spawning. `instantiate` (or `TAssetLoadQueue::instantiate`) clones that
+template into a `TLevelStore` as `TMeshComponent`s (or `TSkinnedMeshComponent`
+when the mesh has bones). Animation clips are stored on `TGpuAsset::m_clips`.
+It does **not** create cameras or lights from the file — you add those in code.
 
 Register the package with `TAssetSystem` (stable `m_name` / `m_id` / `m_sourcePath`).
+Same-name replace requires `p_replace=true`.
 Per-scene sprite/particle textures and audio clips go in `TScene::resources()`
 (`TSceneResourceBag`), not the global asset registry.
 
 Ownership contract lives in `systems/asset/TAssetHandles.hh`:
 
 - Components **borrow** mesh/material/clip/image pointers; stores own them.
-- Prefer stable refs (`TMeshAssetRef`, `TClipAssetRef`, `TBagTextureRef`) on
+- Prefer stable refs (`TMeshAssetRef`, `TClipAssetRef`, `TBagAnimatedTextureRef`) on
 components so save/load and `rebind()` survive a store `generation()` bump.
 - `gpu.missingTexture()` is a device sentinel — the bag never caches it as owned.
 - Detach layers before `TAssetSystem::clear()` (already the app teardown order).
@@ -497,15 +537,17 @@ Frame `dt` is passed from `TApplication` (`TTime`) → `TSceneLayer` →
 `TECS::update(dt)` → `TAnimationSystem` / scripts.
 
 ```cpp
-auto result = TGltfLoader::load("assets/character.glb", *gpu, scene().store());
-TGpuAsset* asset = result.m_asset.get();
-app.assetSystem().registerAsset(std::move(result.m_asset));
+auto       pkg  = TGltfLoader::decodeCpu( "assets/character.glb" );
+auto       owned = TGltfLoader::uploadGpu( std::move( pkg ), *gpu );
+TGpuAsset* asset = app.assetSystem().registerAsset( owned, gpu );
+if ( asset == nullptr ) { /* name clash */ }
 
-TSceneNode& root = scene().createNode("Character");
-auto& anim = root.emplaceComponent<TAnimatorComponent>();
-anim.play(asset->m_clips.front().get());           // hard cut
-anim.crossfadeTo(asset->findClip("Walk"), 0.35f);  // blend into Walk
-if ( result.m_root ) root.addChild( result.m_root );
+TSceneNode& root = scene().createNode( "Character" );
+auto&       anim = root.emplaceComponent<TAnimatorComponent>();
+anim.play( asset->m_clips.front().get() );           // hard cut
+anim.crossfadeTo( asset->findClip( "Walk" ), 0.35f );  // blend into Walk
+if ( TSceneNode* hierarchy = asset->instantiate( scene().store(), &root ) )
+    (void)hierarchy;
 scene().addChild( &root );
 
 // Optional Idle → Walk graph (scripts set bools before animation runs):
@@ -750,7 +792,6 @@ collides with an engine shader (flat `shaders/<name>.spv`).
 | `particle.vert`                                                                 | Vertex   | Vertex-pulled spherical billboards from particle pool  |
 | `particle.frag`                                                                 | Fragment | Soft disc × tint, additive blend                       |
 | `fullscreen.vert`                                                               | Vertex   | Full-screen triangle for all post passes               |
-| `sao_linearize.frag` / `sao_sample.frag` / `sao_blur.frag` / `sao_temporal.frag` / `sao_compose.frag` | Fragment | McGuire SAO (Alchemy AO + bilateral + temporal) → × HDR |
 | `fog.frag`                                                                      | Fragment | Exponential distance fog                               |
 | `bloom_extract.frag` / `bloom_downsample.frag` / `bloom_upsample.frag` / `bloom_composite.frag` | Fragment | Threshold → Dual Kawase → add |
 | `tonemap.frag`                                                                  | Fragment | Reinhard HDR → swapchain                               |
@@ -917,38 +958,33 @@ Mesh **CPU frustum culling** is separate — see [Frustum culling](#frustum-cull
 
 
 
-## How to add post effects (SAO, bloom, fog, …)
+## How to add post effects (bloom, fog, …)
 
 The scene no longer writes the swapchain directly.  Flow:
 
 ```
-shadows → cluster cull → forward+sprites → particle sim+draw → HDR + depth
-        → TPostStack (SAO → fog → bloom → tonemap → swapchain)
+shadows → cluster cull → forward (opaque → cutout sprites → blend meshes → blend sprites)
+        → particle sim+draw → HDR + depth
+        → TPostStack (fog → bloom → tonemap → swapchain)
         → UI overlays
 ```
 
-Forward writes **HDR** `R16G16B16A16_SFLOAT` (ping-pong `m_hdrA` / `m_hdrB`) and
-**depth** `D32_SFLOAT`. Tonemap is the only effect that writes the swapchain;
-the image stays in `COLOR_ATTACHMENT_OPTIMAL` so UI overlays can `LOAD` over it.
+Forward writes **HDR** `R16G16B16A16_SFLOAT` (per-FIF ping-pong `m_hdrA[i]` /
+`m_hdrB[i]`) and **depth** `D32_SFLOAT` (also per FIF). Bloom mips, the shadow
+atlas, particle SSBOs, and editor `sceneColor` are likewise per
+`g_kFramesInFlight` so overlapping frames do not rewrite a sibling's targets.
+Tonemap is the only effect that writes the swapchain; the image stays in
+`COLOR_ATTACHMENT_OPTIMAL` so UI overlays can `LOAD` over it.
 
 Effects live under `gpu/vulkan/post/`:
 
 
 | Class          | Default | Tunables                                                                              | Role                                              |
 | -------------- | ------- | ------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `TPostSAO`     | on      | `m_radius`, `m_bias`, `m_intensity`, `m_sampleCount`, `m_blurSharpness`, `m_temporalBlend` | Half-res McGuire SAO × HDR                    |
 | `TPostFog`     | off     | `m_density`, `m_color`                                                                | Distance fog                                      |
 | `TPostBloom`   | on      | `m_threshold`, `m_strength`, `m_iterations`                                           | Threshold → Dual Kawase pyramid → add             |
 | `TPostTonemap` | always  | —                                                                                     | Reinhard HDR → swapchain (cannot disable)         |
 
-
-SAO (Scalable Ambient Obscurance, McGuire HPG 2012 core variant) runs at **half
-resolution**: linearize depth, AlchemyAO spiral (`m_sampleCount`, default 12)
-with normals from depth gradients, one separable bilateral H+V, temporal history
-ping-pong, then compose with linear upsample into full HDR. Radius is
-**world-space meters** (editor slider ~0.05–2). The z-MIP hierarchy from the
-paper is not implemented yet. Finite far planes are used today; an infinite-far
-`perspectiveVk` would improve Z reconstruction precision.
 
 Toggle / tune from the Renderer panel, or in code:
 
@@ -1020,16 +1056,15 @@ Billboard modes:
 
 Alpha modes (`TSpriteAlphaMode`, the sprite analogue of material `TMatAlpha`):
 
-| Mode                 | Depth                                            | Draw order                                            | Use for                                   |
-| -------------------- | ------------------------------------------------ | ----------------------------------------------------- | ----------------------------------------- |
-| `Cutout` (default)   | Test + **write** for texels ≥ `m_alphaCutoff`    | With opaque meshes, before blend meshes               | GIF/video boards, gizmos, hard-edged icons |
-| `Blend`              | Test only, no write                              | Back-to-front, after blend meshes, before particles   | Glows, fades, anything with tint alpha < 1 |
+| Mode                 | Depth                                            | Draw order                                              | Use for                                   |
+| -------------------- | ------------------------------------------------ | ------------------------------------------------------- | ----------------------------------------- |
+| `Cutout` (default)   | Test + **write** for texels ≥ `m_alphaCutoff`    | With opaque meshes, before blend meshes                 | GIF/video boards, hard-edged icons        |
+| `Blend`              | Test only, no write                              | Back-to-front after blend meshes, before particles      | Glows, fades, anything with tint alpha < 1 |
 
-Cutout sprites behave like solid geometry for everything drawn later — glass /
-water, blend sprites, particles — and for post (fog at their own depth, SAO). Only
-texels above the cutoff write depth, so antialiased edges do not stamp a hard
-silhouette. Blend sprites never write depth; particles (drawn later) always composite
-on top of them.
+Sprites draw in the same forward HDR/depth pass as meshes (unlit pipelines).
+Cutout writes depth so later blend/particles can occlude correctly. Blend
+sprites never write depth. Particles (additive) draw after the whole forward
+pass. Fog/bloom/tonemap still see sprite depth/color.
 
 How it flows through the frame:
 
@@ -1038,16 +1073,17 @@ How it flows through the frame:
    then blend sprites **back-to-front** (ties by texture). Consecutive same-texture runs
    of the same mode become one batch / draw.
 2. `TVkGpu::startFrame` uploads them into the per-frame sprite SSBO (`g_kMaxSprites = 10 000`).
-3. `TVkClusteredRenderer::recordSprites` runs twice inside the forward pass: cutout
-  batches right after the opaque/mask meshes, blend batches after the sorted blend
-   meshes. `sprite.vert` expands each instance into a quad (vertex pulling — no vertex
-   buffers); `sprite.frag` samples texture × tint and discards below the per-sprite cutoff.
+3. `recordForwardPass` draws cutout batches after opaque/mask meshes, then blend
+   batches after sorted blend meshes. `sprite.vert` expands each instance into a
+   quad (vertex pulling — no vertex buffers); `sprite.frag` samples texture × tint
+   and discards below the per-sprite cutoff.
 
 Sprites are unlit and never cast shadows.
 
 > Limitations (no OIT): blend meshes and blend sprites are two separately sorted
 > groups (painter's order between them); overlapping translucent sprites are
-> approximate; particles are additive and not depth-sorted against blend sprites.
+> approximate; particles are additive, drawn last, and not depth-sorted against
+> blend content. Prefer cutout when you can.
 
 For a texture, upload a `TVkImage` (same path as material textures) and keep it
 alive — the component only borrows the pointer.
@@ -1064,11 +1100,14 @@ alive — the component only borrows the pointer.
 | `.mp4` `.webm` `.mov` `.mkv` `.avi` | Streaming video decode (one FFmpeg decoder per instance) |
 
 
-Each animated assignment creates a `TAnimatedTexture` that owns a stable
-`TVkImage` (mipLevels = 1). `TAnimatedTextureSystem` ticks all bag instances
-each frame and re-uploads pixels via `TVkGpu::updateImage` — shaders and
-descriptor sets stay unchanged. Those per-frame uploads go through the async
-upload ring (below), so decoding a new video frame no longer stalls rendering.
+With `p_shared=true` (default), `resolveTexture` keeps **one playback instance per
+path** — later resolves of the same GIF share that clock and do not overwrite
+playing/speed/looping. Pass `p_shared=false` for an independent instance. Each
+instance owns a stable `TVkImage` (mipLevels = 1). `TAnimatedTextureSystem` ticks
+bag instances in use each frame and re-uploads via `TVkGpu::updateImage` —
+shaders and descriptor sets stay unchanged. Those per-frame uploads go through
+the async upload ring (below), so decoding a new video frame no longer stalls
+rendering. Same-path `bindTexture` early-out still applies opts (inspector edits).
 
 ```cpp
 TBagAnimatedTextureRef opts{ "assets/textures/demo.gif" };
@@ -1126,7 +1165,7 @@ Frame path:
   writes `TFrameState::m_emitters` / `m_particleDt` / `m_particleTextures`.
 2. `startFrame` → `TVkClusteredRenderer::uploadParticles` fills the emitter SSBO
   and sim UBO.
-3. After sprites, `particle_sim.comp` runs five phases: update the pool (0),
+3. After the forward pass (meshes + sprites), `particle_sim.comp` runs five phases: update the pool (0),
   emit into free slots (1), prefix-sum the per-texture counts (2), scatter the
    flat draw list into one contiguous run per texture (3), and write one
    `VkDrawIndirectCommand` per texture slot (4). Phases 0 and 1 tally
@@ -1319,10 +1358,15 @@ Config `windowMode` (`windowed` / `borderless` / `exclusive`) controls the OS wi
 
 **Play / Pause:** menu bar Play/Pause button (Space is unbound — fly-cam uses
 it for move-up). Toggles `TSceneManager::setSimulationPlaying` /
-`isSimulationPlaying` — when paused, `TSceneLayer` skips script/physics/animation
-updates but still recomputes transforms and populates `TFrameState` so
-gizmo/inspector edits remain visible. (`TTime::setPaused` exists and zeros
-`dt`, but the editor does not call it.)
+`isSimulationPlaying` via `TSceneEditorContext::syncSimulationFlag`, which also
+calls `TTime::setPaused(!playing)` so shader / wall-clock `dt` freezes with ECS.
+When paused, `TSceneLayer` skips script/physics/audio ECS updates but still ticks
+`TAnimationSystem`, `TAnimatedTextureSystem`, `TCameraSystem::lateUpdate`, and
+`TMeshSystem::lateUpdate` (bones) so clips/GIFs preview in edit mode with a valid
+active camera; transforms and `TFrameState` populate as usual. Animated texture
+uploads are fence-gated (`frameNumber + g_kFramesInFlight`) so GIF/video frame
+flips may trail by up to a few display frames under load — that is intentional,
+not one-frame SSBO lag.
 
 **Gizmos / picking:** Translate/Rotate/Scale (toolbar or Q/W → Translate, E →
 Rotate, R → Scale). Left-click in
@@ -1424,7 +1468,6 @@ src/Tomos/
 ├── util/
 │   ├── config/TConfig.hh           # tomos.json via TConfigManager
 │   ├── image/TImageLoad.*          # CPU image decode (stb)
-│   ├── image/TAnimatedTexture.*    # animated texture + FFmpeg decoder
 │   ├── logger/TLogger.*            # leveled log + ring buffer (Console panel)
 │   ├── memory/                     # TArena / TFrameAllocator / TLevelStore / handles
 │   ├── path/TPath.*                # asset-root resolve (binary dir / tomos.json)
@@ -1444,7 +1487,7 @@ src/Tomos/
         ├── TMeshTechnique.*        # technique ids + shared PSO factory
         ├── TVkMaterial.* / TVkMesh.*  # mesh includes local AABB
         ├── renderer/TVkClusteredRenderer.*  # + .Pipelines / .Record TUs
-        ├── post/                   # TPostStack + SAO / fog / bloom / tonemap
+        ├── post/                   # TPostStack + fog / bloom / tonemap
         └── shaders/                # GLSL sources (post + sprite + common/*.glsl)
 README.md                          # submodule + tomos_deploy_runtime
 docs/DEVELOPING.md                  # this file
@@ -1459,7 +1502,7 @@ docs/DEVELOPING.md                  # this file
 
 | Goal                          | First touch                                          | Then                                                                          |
 | ----------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------- |
-| New level / prop              | `TGltfLoader::load` + `scene().addChild`             | Place camera / lights                                                         |
+| New level / prop              | `decodeCpu` → `uploadGpu` → `registerAsset` → `instantiate` | Place camera / lights                                                  |
 | Move / animate something      | `TScript` on the node                                | Or `TAnimatorComponent` for skinned clips                                     |
 | Play a skeletal clip          | Load skinned glTF + `TAnimatorComponent::play`       | Inspector: Animator component                                                 |
 | Brighter / different lighting | `TLightComponent` in the layer                       | Tune intensity / range / cones                                                |
@@ -1475,7 +1518,7 @@ docs/DEVELOPING.md                  # this file
 | Cull off-screen meshes        | Already on (`TMeshSystem` + `TVkMesh::m_aabb`)       | Check debug “frustum-culled” count                                            |
 | Physics / rigid bodies        | `TRigidBodyComponent` + `TColliderComponent`         | Fixed step in `TPhysicsSystem`; don’t put in renderer                         |
 | Switch rendering technique    | New renderer class, swap in `TVkGpu`                 | Same `TFrameState` contract                                                   |
-| Async glTF load               | `TAssetLoadQueue::requestLoad` + `tick`              | `takeRoot` when Ready; see [Recipes](#recipes-api-snippets)                   |
+| Async glTF load               | `TAssetLoadQueue::requestLoad` + `tick`              | `instantiate` when Ready; see [Recipes](#recipes-api-snippets)                |
 | Named input actions           | `TActionMap` bind + `down` / `value`                 | Contexts: Gameplay / UI / Any                                                 |
 | Primitive meshes              | `TMeshPrimitives::makeBox` / `makePlane` / `makeUVSphere` | Keep the `unique_ptr` alive (asset bag / layer member)                   |
 | Switch scenes                 | `sceneManager().queueScene(...)`                     | Engine registers default systems at `switchPoint`                             |
@@ -1498,15 +1541,17 @@ queue.onComplete(handle, [](TAssetLoadStatus s) {
     if (s == TAssetLoadStatus::Failed) { /* log */ }
 });
 
-// Each frame (main thread), before you need the root:
+// Each frame (main thread):
 queue.tick(scene());
 if (queue.isReady(handle)) {
-    if (TSceneNode* root = queue.takeRoot(handle, scene())) scene().addChild(root);
+    // Safe to call repeatedly — each call spawns an independent prefab instance.
+    if (TSceneNode* root = queue.instantiate(handle, scene(), &scene()))
+        (void)root;
 }
 ```
 
-Workers decode; GPU upload + registry happen on `tick`. `takeRoot` returns null if
-the scene was switched between build and claim.
+Workers decode; GPU upload + registry happen on `tick` (no auto-spawn).
+`instantiate` builds a fresh hierarchy from the retained prefab template.
 
 ### Named actions — `TActionMap`
 
@@ -1607,7 +1652,7 @@ keep raw pointers into the old scene’s level store across `switchPoint`.
    distance, then consecutive same-texture runs batch. Overlapping translucent
    sprites are approximate; use cutout / opaque when you can.
 10. **Vulkan projection.** Y is flipped (`proj[1][1] *= -1`) and depth is 0–1.
-  Frustum cull / SAO / fog depend on this.
+  Frustum cull / fog depend on this.
 11. **Opaque meshes batch by mesh+material.** Blend draws stay one instance each
   so they can sort. Shared mesh+material opaque instances become one
     `vkCmdDraw*` with `m_instanceCount > 1`.
@@ -1617,13 +1662,14 @@ keep raw pointers into the old scene’s level store across `switchPoint`.
 13. **Overlap Enter/Stay can fire per fixed substep** (up to 8×/frame with the
   default max substeps). Debounce gameplay reactions if you only want once per
    display frame.
-14. **FIF race on shared GPU targets.** `g_kFramesInFlight = 3`, but HDR / depth /
-  sceneColor / bloom mips / SAO scratch+history / the shadow atlas are single
-  copies — a later frame can rewrite them while an earlier in-flight frame still
-  samples. Particle SSBOs / material UBO ring have the same family of issues (#15).
-15. **Material UBO / sprite descriptor caches** are fragile under FIF > 1 (same
-  family as #14). Prefer not to mutate shared descriptor state for resources
-  still referenced by in-flight frames.
+14. **FIF targets are per-slot now** for HDR/depth, sceneColor, shadow atlas,
+  and bloom mips. Particle state uses a **prev-slot ring** (true N−1) with
+  prev→curr copy before sim. Material UBOs are per-FIF
+  (`descriptorSet(frameIndex)`); animated textures fence-gate `updateImage`
+  rather than double-buffering the sampled view.
+15. **Sprite descriptor caches** key by view+sampler (not `TVkImage*`) and
+  `forgetTexture` on retire. Still avoid mutating a view/sampler while an
+  in-flight frame holds a set that references it — prefer retire + new image.
 16. **GLSL `#define` caps** (clusters, lights, bones, …) must stay hand-synced
   with `TRenderLimits.hh` — there is no codegen bridge yet.
 

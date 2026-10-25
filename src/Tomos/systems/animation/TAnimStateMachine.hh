@@ -5,12 +5,14 @@
 #include <vector>
 
 #include "Tomos/systems/animation/TAnimationClip.hh"
+#include "Tomos/systems/asset/TAssetHandles.hh"
 
 namespace Tomos
 {
     struct TAnimState
     {
         std::string           m_name;
+        TClipAssetRef         m_clipRef{};
         const TAnimationClip* m_clip    = nullptr;
         float                 m_speed   = 1.0f;
         bool                  m_looping = true;
@@ -45,8 +47,15 @@ namespace Tomos
 
         TAnimState& addState( std::string p_name, const TAnimationClip* p_clip, float p_speed = 1.0f, bool p_looping = true )
         {
+            return addState( std::move( p_name ), TClipAssetRef{}, p_clip, p_speed, p_looping );
+        }
+
+        TAnimState& addState( std::string p_name, TClipAssetRef p_ref, const TAnimationClip* p_clip, float p_speed = 1.0f,
+                              bool p_looping = true )
+        {
             TAnimState s;
             s.m_name    = std::move( p_name );
+            s.m_clipRef = std::move( p_ref );
             s.m_clip    = p_clip;
             s.m_speed   = p_speed;
             s.m_looping = p_looping;
@@ -72,6 +81,9 @@ namespace Tomos
             const auto it = m_bools.find( p_name );
             return it != m_bools.end() ? it->second : p_default;
         }
+
+        [[nodiscard]] const std::unordered_map<std::string, bool>& bools() const { return m_bools; }
+        std::unordered_map<std::string, bool>&                     bools() { return m_bools; }
 
         void requestState( std::string p_name ) { m_pendingRequest = std::move( p_name ); }
 

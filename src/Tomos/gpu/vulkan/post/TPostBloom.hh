@@ -34,8 +34,8 @@ namespace Tomos
 
         VkDevice m_device = VK_NULL_HANDLE;
 
-        std::array<TVkImage, g_kMaxLevels> m_mips{};
-        uint32_t                           m_levelCount = 0;
+        std::array<std::array<TVkImage, g_kMaxLevels>, g_kFrames> m_mips{};
+        uint32_t                                                  m_levelCount = 0;
 
         VkDescriptorSetLayout m_samp1Layout = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_samp2Layout = VK_NULL_HANDLE;

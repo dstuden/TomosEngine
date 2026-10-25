@@ -39,6 +39,7 @@ namespace Tomos
         [[nodiscard]] VkImageView view() const { return m_view; }
         [[nodiscard]] VkSampler   sampler() const { return m_sampler; }
         [[nodiscard]] VkFormat    format() const { return m_vkFormat; }
+        [[nodiscard]] TImgFormat  imgFormat() const { return m_imgFormat; }
         [[nodiscard]] uint32_t    width() const { return m_width; }
         [[nodiscard]] uint32_t    height() const { return m_height; }
         [[nodiscard]] uint32_t    layers() const { return m_layers; }
@@ -56,15 +57,16 @@ namespace Tomos
         }
 
     private:
-        VkDevice       m_device    = VK_NULL_HANDLE;
-        VkImage        m_image     = VK_NULL_HANDLE;
-        VkDeviceMemory m_memory    = VK_NULL_HANDLE;
-        VkImageView    m_view      = VK_NULL_HANDLE;
-        VkSampler      m_sampler   = VK_NULL_HANDLE;
-        VkFormat       m_vkFormat  = VK_FORMAT_UNDEFINED;
-        uint32_t       m_width     = 0;
-        uint32_t       m_height    = 0;
-        uint32_t       m_layers    = 1;
-        uint32_t       m_mipLevels = 1;
+        VkDevice       m_device     = VK_NULL_HANDLE;
+        VkImage        m_image      = VK_NULL_HANDLE;
+        VkDeviceMemory m_memory     = VK_NULL_HANDLE;
+        VkImageView    m_view       = VK_NULL_HANDLE;
+        VkSampler      m_sampler    = VK_NULL_HANDLE;
+        VkFormat       m_vkFormat   = VK_FORMAT_UNDEFINED;
+        TImgFormat     m_imgFormat  = TImgFormat::RGBA8Unorm;
+        uint32_t       m_width      = 0;
+        uint32_t       m_height     = 0;
+        uint32_t       m_layers     = 1;
+        uint32_t       m_mipLevels  = 1;
     };
 }  // namespace Tomos

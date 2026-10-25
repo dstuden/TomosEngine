@@ -113,8 +113,9 @@ namespace Tomos
                 TSceneNode& dup = p_scene.createNode( child->m_name );
                 dup.m_dynamic   = child->m_dynamic;
                 dup.m_transform.setLocalTRS( child->m_transform.translation(), child->m_transform.rotation(), child->m_transform.scale() );
-                deepDuplicate( p_scene, p_bag, *child, dup, p_srcToDst, p_pendingSkinned );
+                // Parent before components so onAttach / systems see the correct links.
                 p_dst.addChild( &dup );
+                deepDuplicate( p_scene, p_bag, *child, dup, p_srcToDst, p_pendingSkinned );
             }
         }
 
@@ -219,6 +220,11 @@ namespace Tomos
                     TSceneNode& dup = p_ctx.m_scene->createNode( src->m_name + " Copy" );
                     dup.m_dynamic   = src->m_dynamic;
                     dup.m_transform.setLocalTRS( src->m_transform.translation(), src->m_transform.rotation(), src->m_transform.scale() );
+                    // Parent before components so onAttach / systems see correct links.
+                    if ( TSceneNode* parent = src->getParent() )
+                        parent->addChild( &dup );
+                    else
+                        p_ctx.m_scene->addChild( &dup );
                     if ( p_ctx.m_bag != nullptr )
                     {
                         std::unordered_map<uint64_t, TSceneNode*> srcToDst;
@@ -226,10 +232,6 @@ namespace Tomos
                         deepDuplicate( *p_ctx.m_scene, *p_ctx.m_bag, *src, dup, srcToDst, pendingSkinned );
                         TComponentRegistry::wireSkinnedJoints( pendingSkinned, srcToDst );
                     }
-                    if ( TSceneNode* parent = src->getParent() )
-                        parent->addChild( &dup );
-                    else
-                        p_ctx.m_scene->addChild( &dup );
                     p_ctx.select( dup.m_id );
                 }
             }

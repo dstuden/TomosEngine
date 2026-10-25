@@ -26,12 +26,21 @@ namespace Tomos::Reflect
 {
     namespace detail
     {
-        inline nlohmann::json toJson( bool p_v ) { return p_v; }
-        inline nlohmann::json toJson( int p_v ) { return p_v; }
-        inline nlohmann::json toJson( std::int64_t p_v ) { return p_v; }
-        inline nlohmann::json toJson( std::uint32_t p_v ) { return p_v; }
-        inline nlohmann::json toJson( std::uint64_t p_v ) { return p_v; }
-        inline nlohmann::json toJson( float p_v ) { return p_v; }
+        template<typename T>
+            requires std::integral<T>
+        nlohmann::json toJson( T p_v )
+        {
+            return p_v;
+        }
+
+        template<typename T>
+            requires std::floating_point<T>
+        nlohmann::json toJson( T p_v )
+        {
+            return p_v;
+        }
+
+        inline nlohmann::json toJson( const std::string& p_v ) { return p_v; }
         inline nlohmann::json toJson( const glm::vec2& p_v ) { return nlohmann::json::array( { p_v.x, p_v.y } ); }
         inline nlohmann::json toJson( const glm::vec3& p_v ) { return nlohmann::json::array( { p_v.x, p_v.y, p_v.z } ); }
         inline nlohmann::json toJson( const glm::vec4& p_v ) { return nlohmann::json::array( { p_v.x, p_v.y, p_v.z, p_v.w } ); }
@@ -52,6 +61,10 @@ namespace Tomos::Reflect
                     p_out = enumParseLowerOr<T>( p_j.get<std::string>(), p_fallback );
                 else
                     p_out = p_fallback;
+            }
+            else if constexpr ( std::is_same_v<T, std::string> )
+            {
+                p_out = p_j.is_string() ? p_j.get<std::string>() : p_fallback;
             }
             else if constexpr ( std::is_same_v<T, glm::vec2> )
             {
@@ -78,22 +91,22 @@ namespace Tomos::Reflect
             {
                 p_out = p_j.is_boolean() ? p_j.get<bool>() : p_fallback;
             }
-            else if constexpr ( std::is_integral_v<T> )
+            else if constexpr ( std::integral<T> )
             {
                 p_out = p_j.is_number_integer() || p_j.is_number_unsigned() ? p_j.get<T>() : p_fallback;
             }
-            else if constexpr ( std::is_floating_point_v<T> )
+            else if constexpr ( std::floating_point<T> )
             {
                 p_out = p_j.is_number() ? p_j.get<T>() : p_fallback;
             }
             else
             {
-                p_out = p_fallback;
+                static_assert( sizeof( T ) == 0, "unsupported Reflect field type" );
             }
         }
 
         template<typename T>
-        concept JsonField = std::is_enum_v<T> || std::is_same_v<T, bool> || std::is_integral_v<T> || std::is_floating_point_v<T>
+        concept JsonField = std::is_enum_v<T> || std::integral<T> || std::floating_point<T> || std::is_same_v<T, std::string>
                             || std::is_same_v<T, glm::vec2> || std::is_same_v<T, glm::vec3> || std::is_same_v<T, glm::vec4>;
     }  // namespace detail
 
@@ -106,11 +119,9 @@ namespace Tomos::Reflect
             if constexpr ( !hasAnnotation<Skip>( m ) )
             {
                 using MT = [:std::meta::type_of( m ):];
-                if constexpr ( detail::JsonField<MT> )
-                {
-                    constexpr auto key = memberJsonKey<m>();
-                    j[ std::string( key ) ] = detail::toJson( p_obj.[:m:] );
-                }
+                static_assert( detail::JsonField<MT>, "unsupported Reflect field type — annotate with Reflect::Skip or add a JsonField converter" );
+                constexpr auto key = memberJsonKey<m>();
+                j[ std::string( key ) ] = detail::toJson( p_obj.[:m:] );
             }
         }
         return j;
@@ -125,12 +136,10 @@ namespace Tomos::Reflect
             if constexpr ( !hasAnnotation<Skip>( m ) )
             {
                 using MT = [:std::meta::type_of( m ):];
-                if constexpr ( detail::JsonField<MT> )
-                {
-                    constexpr auto key = memberJsonKey<m>();
-                    const auto     it  = p_j.find( std::string( key ) );
-                    if ( it != p_j.end() ) detail::fromJson( p_obj.[:m:], *it, p_obj.[:m:] );
-                }
+                static_assert( detail::JsonField<MT>, "unsupported Reflect field type — annotate with Reflect::Skip or add a JsonField converter" );
+                constexpr auto key = memberJsonKey<m>();
+                const auto     it  = p_j.find( std::string( key ) );
+                if ( it != p_j.end() ) detail::fromJson( p_obj.[:m:], *it, p_obj.[:m:] );
             }
         }
     }

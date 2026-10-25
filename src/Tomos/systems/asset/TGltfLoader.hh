@@ -7,7 +7,6 @@
 #include <string>
 #include <vector>
 
-#include "Tomos/core/scene/TSceneNode.hh"
 #include "Tomos/gpu/TGpuEnums.hh"
 #include "Tomos/systems/animation/TAnimationClip.hh"
 #include "Tomos/systems/asset/TAssetSystem.hh"
@@ -16,13 +15,6 @@
 namespace Tomos
 {
     class TVkGpu;
-    class TLevelStore;
-
-    struct TLoadResult
-    {
-        TSceneNode*                m_root = nullptr;
-        std::unique_ptr<TGpuAsset> m_asset;
-    };
 
     // Host-only glTF package — no Vulkan. Safe to build on a worker thread.
     struct TCpuTextureData
@@ -70,16 +62,6 @@ namespace Tomos
         std::vector<glm::mat4>   m_inverseBindMatrices;
     };
 
-    struct TCpuNodeData
-    {
-        std::string           m_name;
-        int32_t               m_parent = -1;
-        glm::vec3             m_translation{ 0.0f };
-        glm::quat             m_rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
-        glm::vec3             m_scale{ 1.0f };
-        std::vector<uint32_t> m_meshIndices;
-    };
-
     struct TCpuGltfPackage
     {
         std::string                   m_name;
@@ -100,9 +82,7 @@ namespace Tomos
         // Assimp + stb only — safe off the main thread.
         static TCpuGltfPackage decodeCpu( const std::string& p_path );
 
-        // Main thread: GPU upload + nodes into p_store.
-        static TLoadResult uploadGpu( TCpuGltfPackage&& p_package, TVkGpu& p_gpu, TLevelStore& p_store );
-
-        static TLoadResult load( const std::string& p_path, TVkGpu& p_gpu, TLevelStore& p_store );
+        // Main thread: GPU upload + retain prefab template on the asset (no scene spawn).
+        static std::unique_ptr<TGpuAsset> uploadGpu( TCpuGltfPackage&& p_package, TVkGpu& p_gpu );
     };
 }  // namespace Tomos
