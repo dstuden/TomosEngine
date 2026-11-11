@@ -3,7 +3,10 @@
 #include <chrono>
 #include <ctime>
 #include <iomanip>
+#include <iostream>
 #include <source_location>
+
+#include "Tomos/util/reflect/TReflectEnum.hh"
 
 namespace Tomos
 {
@@ -15,7 +18,7 @@ namespace Tomos
 
     void TLogger::emitLine( TLogLevel p_level, const std::source_location p_location, std::string p_message )
     {
-        // Timestamp outside the lock — localtime_r is thread-safe; avoid holding mutex for I/O prep.
+        // Timestamp outside the lock - localtime_r is thread-safe; avoid holding mutex for I/O prep.
         const std::string timestamp = getTimestamp();
         const std::string prefix    = getPrefix( p_level, timestamp );
         const char*       function  = p_location.function_name();
@@ -36,21 +39,26 @@ namespace Tomos
 
     std::string TLogger::getPrefix( TLogLevel p_level, const std::string& p_timestamp )
     {
+        const char* color = nullptr;
         switch ( p_level )
         {
             case TLogLevel::DEBUG:
-                return "\033[32m" + p_timestamp + "[DEBUG] ";
+                color = "\033[32m";
+                break;
             case TLogLevel::INFO:
-                return "\033[36m" + p_timestamp + "[INFO]  ";
+                color = "\033[36m";
+                break;
             case TLogLevel::WARN:
-                return "\033[33m" + p_timestamp + "[WARN]  ";
+                color = "\033[33m";
+                break;
             case TLogLevel::ERROR:
-                return "\033[31m" + p_timestamp + "[ERROR] ";
+                color = "\033[31m";
+                break;
             default:
                 break;
         }
-
-        return p_timestamp;
+        if ( color == nullptr ) return p_timestamp;
+        return std::string( color ) + p_timestamp + "[" + std::string( Reflect::enumNameOr( p_level, "INFO" ) ) + "] ";
     }
 
     std::string TLogger::getTimestamp()

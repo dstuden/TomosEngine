@@ -10,17 +10,20 @@
 #include "Tomos/gpu/vulkan/post/TPostBloom.hh"
 #include "Tomos/gpu/vulkan/post/TPostFog.hh"
 #include "Tomos/gpu/vulkan/post/TPostTonemap.hh"
+#include "Tomos/util/logger/TLogger.hh"
 
 namespace Tomos
 {
     TVkClusteredRenderer::TVkClusteredRenderer( TVkGpu& p_gpu ) : m_gpu( p_gpu )
     {
         m_renderExtent = m_gpu.extent();
+        resolveMsaaSampleCount();
         createDepth();
         createHdr();
         createSceneColor();
         createShadowResources();
         createLayouts();
+        m_textureTable.create( m_gpu.device(), m_gpu.defaultTexture(), g_kMaxSpriteTextures, g_kFramesInFlight );
         createParticleResources();
         createFrameResources();
         createPipelines();
@@ -45,6 +48,7 @@ namespace Tomos
         vkDestroyPipelineLayout( device, m_cullPipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_forwardPipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_spritePipeLayout, nullptr );
+        vkDestroyPipelineLayout( device, m_shadowSpritePipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_particleSimPipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_particleDrawPipeLayout, nullptr );
 
@@ -52,6 +56,7 @@ namespace Tomos
         vkDestroyDescriptorSetLayout( device, m_cullLayout, nullptr );
         vkDestroyDescriptorSetLayout( device, m_spriteSetLayout, nullptr );
         vkDestroyDescriptorSetLayout( device, m_spriteTexLayout, nullptr );
+        m_textureTable.destroy();
         vkDestroyDescriptorSetLayout( device, m_particleSimLayout, nullptr );
         vkDestroyDescriptorSetLayout( device, m_particleDrawLayout, nullptr );
 
@@ -141,7 +146,7 @@ namespace Tomos
     void TVkClusteredRenderer::onRenderExtentChanged( VkExtent2D p_extent )
     {
         if ( p_extent.width == 0 || p_extent.height == 0 ) return;
-        // No-op if size unchanged — recreate would invalidate ImGui's sceneColor bind.
+        // No-op if size unchanged - recreate would invalidate ImGui's sceneColor bind.
         if ( m_sceneColor[ 0 ].valid() && m_hdrA[ 0 ].valid() && m_depth[ 0 ].valid() && m_sceneColor[ 0 ].width() == p_extent.width &&
              m_sceneColor[ 0 ].height() == p_extent.height )
         {
@@ -184,6 +189,25 @@ namespace Tomos
         }
     }
 
+    void TVkClusteredRenderer::resolveMsaaSampleCount()
+    {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties( m_gpu.physDevice(), &props );
+        const VkSampleCountFlags supported = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
+        const uint32_t           requested = std::max( m_gpu.requestedMsaaSamples(), 1u );
+
+        m_msaaSamples = VK_SAMPLE_COUNT_1_BIT;
+        for ( const VkSampleCountFlagBits count : { VK_SAMPLE_COUNT_8_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT } )
+        {
+            if ( static_cast<uint32_t>( count ) <= requested && ( supported & count ) )
+            {
+                m_msaaSamples = count;
+                break;
+            }
+        }
+        TLOG_INFO() << "[TVkClusteredRenderer] MSAA " << static_cast<uint32_t>( m_msaaSamples ) << "x (requested " << requested << "x)";
+    }
+
     void TVkClusteredRenderer::createDepth()
     {
         const VkExtent2D extent = m_renderExtent;
@@ -191,10 +215,19 @@ namespace Tomos
         for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
         {
             if ( m_depth[ i ].valid() ) m_gpu.retire( std::move( m_depth[ i ] ) );
+            if ( m_depthMsaa[ i ].valid() ) m_gpu.retire( std::move( m_depthMsaa[ i ] ) );
+
             m_depth[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(),
                                      { extent.width, extent.height, 1, 1, TImgFormat::D32Float, TImgUsage::DepthAttachment | TImgUsage::Sampled,
                                        TTexFilter::Nearest, TTexAddr::Clamp,
                                        /*sampled=*/true, /*shadow=*/false } );
+
+            if ( msaaEnabled() )
+            {
+                TVkImageDesc msaaDesc{ extent.width,        extent.height,   1,     1,     TImgFormat::D32Float, TImgUsage::DepthAttachment,
+                                       TTexFilter::Nearest, TTexAddr::Clamp, false, false, m_msaaSamples };
+                m_depthMsaa[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(), msaaDesc );
+            }
         }
     }
 
@@ -208,8 +241,17 @@ namespace Tomos
         {
             if ( m_hdrA[ i ].valid() ) m_gpu.retire( std::move( m_hdrA[ i ] ) );
             if ( m_hdrB[ i ].valid() ) m_gpu.retire( std::move( m_hdrB[ i ] ) );
+            if ( m_hdrMsaa[ i ].valid() ) m_gpu.retire( std::move( m_hdrMsaa[ i ] ) );
             m_hdrA[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
             m_hdrB[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(), desc );
+
+            if ( msaaEnabled() )
+            {
+                TVkImageDesc msaaDesc{
+                        extent.width, extent.height, 1, 1, TImgFormat::RGBA16Float, TImgUsage::ColorAttachment, TTexFilter::Linear, TTexAddr::Clamp, false,
+                        false,        m_msaaSamples };
+                m_hdrMsaa[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(), msaaDesc );
+            }
         }
     }
 
@@ -334,7 +376,7 @@ namespace Tomos
         const VkDevice         device     = m_gpu.device();
         const VkPhysicalDevice physDevice = m_gpu.physDevice();
 
-        // Particle FIF ring: CopySrc|CopyDst required for prev→curr carry.
+        // Particle FIF ring: CopySrc|CopyDst required for prev->curr carry.
         constexpr TBufUsage kParticleState = TBufUsage::Storage | TBufUsage::CopySrc | TBufUsage::CopyDst;
 
         std::vector<uint32_t> freeList( g_kMaxParticles );

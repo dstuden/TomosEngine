@@ -10,6 +10,7 @@
 #include "Tomos/systems/animation/TAnimStateMachine.hh"
 #include "Tomos/systems/animation/TAnimationClip.hh"
 #include "Tomos/systems/asset/TAssetHandles.hh"
+#include "Tomos/util/reflect/TReflectAttr.hh"
 
 namespace Tomos
 {
@@ -17,47 +18,47 @@ namespace Tomos
     class TSceneNode;
 
     // Clip borrowed from TAssetSystem (see TAssetHandles.hh).
-    class TAnimatorComponent : public TComponent
+    class TOMOS_ANN( Reflect::ComponentMeta{ "animator", "Animator" } ) TAnimatorComponent : public TComponent
     {
     public:
-        TClipAssetRef         m_clipRef{};
-        TResourceGeneration   m_boundGeneration = 0;
-        const TAnimationClip* m_clip            = nullptr;
-        float                 m_time            = 0.0f;
-        float                 m_speed           = 1.0f;
-        bool                  m_looping         = true;
-        bool                  m_playing         = true;
+        TOMOS_ANN( Reflect::Flatten{} ) TClipAssetRef m_clipRef {};
+        bool  m_playing                                                            = true;
+        bool  m_looping                                                            = true;
+        float m_speed                                                              = 1.0f;
+        float m_time                                                               = 0.0f;
+        TOMOS_ANN( Reflect::JsonKey{ "defaultFade" } ) float m_defaultFadeDuration = 0.25f;
+
+        TAnimStateMachine m_stateMachine;
+
+        TOMOS_ANN( Reflect::Skip{} ) TResourceGeneration m_boundGeneration = 0;
+        TOMOS_ANN( Reflect::Skip{} ) const TAnimationClip* m_clip          = nullptr;
 
         // Pose layout rebuilt when clip/fade/topology changes (see TAnimationSystem).
-        std::vector<TSceneNode*> m_jointNodes;        // index-aligned pose slots
-        std::vector<uint32_t>    m_toChannelSlots;    // m_clip channel → joint slot
-        std::vector<uint32_t>    m_fromChannelSlots;  // fade clip channel → joint slot
-        uint64_t                 m_jointCacheTopology = 0;  // 0 = never built
-        const TAnimationClip*    m_jointsBoundClip     = nullptr;
-        const TAnimationClip*    m_jointsBoundFadeClip = nullptr;
+        TOMOS_ANN( Reflect::Skip{} ) std::vector<TSceneNode*> m_jointNodes;
+        TOMOS_ANN( Reflect::Skip{} ) std::vector<uint32_t> m_toChannelSlots;
+        TOMOS_ANN( Reflect::Skip{} ) std::vector<uint32_t> m_fromChannelSlots;
+        TOMOS_ANN( Reflect::Skip{} ) uint64_t m_jointCacheTopology               = 0;
+        TOMOS_ANN( Reflect::Skip{} ) const TAnimationClip* m_jointsBoundClip     = nullptr;
+        TOMOS_ANN( Reflect::Skip{} ) const TAnimationClip* m_jointsBoundFadeClip = nullptr;
 
         void invalidateJointCache()
         {
-            m_jointCacheTopology   = 0;
-            m_jointsBoundClip      = nullptr;
-            m_jointsBoundFadeClip  = nullptr;
+            m_jointCacheTopology  = 0;
+            m_jointsBoundClip     = nullptr;
+            m_jointsBoundFadeClip = nullptr;
             m_jointNodes.clear();
             m_toChannelSlots.clear();
             m_fromChannelSlots.clear();
         }
 
         // Weight 0 = fully from, 1 = fully current.
-        const TAnimationClip* m_fadeFromClip      = nullptr;
-        float                 m_fadeFromTime      = 0.0f;
-        float                 m_fadeFromSpeed     = 1.0f;
-        bool                  m_fadeFromLooping   = true;
-        float                 m_blendWeight       = 1.0f;
-        float                 m_crossfadeDuration = 0.0f;
-        float                 m_crossfadeElapsed  = 0.0f;
-
-        float m_defaultFadeDuration = 0.25f;
-
-        TAnimStateMachine m_stateMachine;
+        TOMOS_ANN( Reflect::Skip{} ) const TAnimationClip* m_fadeFromClip = nullptr;
+        TOMOS_ANN( Reflect::Skip{} ) float m_fadeFromTime                 = 0.0f;
+        TOMOS_ANN( Reflect::Skip{} ) float m_fadeFromSpeed                = 1.0f;
+        TOMOS_ANN( Reflect::Skip{} ) bool m_fadeFromLooping               = true;
+        TOMOS_ANN( Reflect::Skip{} ) float m_blendWeight                  = 1.0f;
+        TOMOS_ANN( Reflect::Skip{} ) float m_crossfadeDuration            = 0.0f;
+        TOMOS_ANN( Reflect::Skip{} ) float m_crossfadeElapsed             = 0.0f;
 
         void play( const TAnimationClip* p_clip, bool p_restart = true )
         {
@@ -77,6 +78,9 @@ namespace Tomos
         }
 
         bool rebind( const TAssetSystem& p_assets );
+
+        // Fill clip refs from borrowed pointers when missing (scene save).
+        void syncSaveRefs( const TAssetSystem& p_assets );
 
         // Negative duration uses m_defaultFadeDuration; <= 0 hard-cuts.
         void crossfadeTo( const TAnimationClip* p_clip, float p_duration = -1.0f, bool p_restart = true )

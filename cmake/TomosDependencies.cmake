@@ -26,7 +26,7 @@ else()
 endif()
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
-# glm ≥ 1.0
+# glm >= 1.0
 set(GLM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLM_BUILD_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(glm
@@ -37,7 +37,7 @@ FetchContent_Declare(glm
 )
 FetchContent_MakeAvailable(glm)
 
-# glfw ≥ 3.4 — on Linux build both Wayland and X11; GLFW picks the backend at
+# glfw >= 3.4 - on Linux build both Wayland and X11; GLFW picks the backend at
 # runtime (WAYLAND_DISPLAY / DISPLAY). Needs wayland + wayland-protocols +
 # libxkbcommon (and the usual X11 client libs) on the host to compile.
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -56,7 +56,7 @@ FetchContent_Declare(glfw
 )
 FetchContent_MakeAvailable(glfw)
 
-# nlohmann_json ≥ 3.12
+# nlohmann_json >= 3.12
 set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
 set(JSON_Install OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(nlohmann_json
@@ -67,7 +67,7 @@ FetchContent_Declare(nlohmann_json
 )
 FetchContent_MakeAvailable(nlohmann_json)
 
-# assimp ≥ 6 — import-only (glTF via TGltfLoader); vendored zlib.
+# assimp >= 6 - import-only (glTF via TGltfLoader); vendored zlib.
 # Only enable the GLTF importer to cut compile time / binary size.
 set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_SAMPLES OFF CACHE BOOL "" FORCE)
@@ -89,7 +89,7 @@ FetchContent_Declare(assimp
 FetchContent_MakeAvailable(assimp)
 
 # ---------------------------------------------------------------------------
-# Dear ImGui (tooling / debug UI backend) — fetched, compiled into the engine.
+# Dear ImGui (tooling / debug UI backend) - fetched, compiled into the engine.
 # ---------------------------------------------------------------------------
 FetchContent_Declare(imgui
 	GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -99,9 +99,9 @@ FetchContent_Declare(imgui
 )
 FetchContent_MakeAvailable(imgui)
 
-# ImGuizmo — transform manipulators (sources only; we compile ImGuizmo.cpp into Tomos).
+# ImGuizmo - transform manipulators (sources only; we compile ImGuizmo.cpp into Tomos).
 # Pinned to a commit compatible with imgui v1.91.9b-docking (ImGuizmo v1.92.5 WIP).
-# Populate (not MakeAvailable) — compile ImGuizmo.cpp ourselves.
+# Populate (not MakeAvailable) - compile ImGuizmo.cpp ourselves.
 FetchContent_Declare(imguizmo
 	GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
 	GIT_TAG        18cef5e031d8c6973d80284c67f60549fafd78c1
@@ -112,8 +112,8 @@ if(NOT imguizmo_POPULATED)
 endif()
 
 # ---------------------------------------------------------------------------
-# stb (stb_image) — header-only; expose as <stb/stb_image.h> like distro packages.
-# Populate (not MakeAvailable) — header-only, no upstream subproject.
+# stb (stb_image) - header-only; expose as <stb/stb_image.h> like distro packages.
+# Populate (not MakeAvailable) - header-only, no upstream subproject.
 # ---------------------------------------------------------------------------
 FetchContent_Declare(stb
 	GIT_REPOSITORY https://github.com/nothings/stb.git
@@ -134,9 +134,18 @@ configure_file(
 	"${STB_INCLUDE_DIR}/stb/stb_image.h"
 	COPYONLY
 )
+if(NOT EXISTS "${stb_SOURCE_DIR}/stb_truetype.h")
+	message(FATAL_ERROR
+		"stb_truetype.h missing after FetchContent (expected at ${stb_SOURCE_DIR}/stb_truetype.h).")
+endif()
+configure_file(
+	"${stb_SOURCE_DIR}/stb_truetype.h"
+	"${STB_INCLUDE_DIR}/stb/stb_truetype.h"
+	COPYONLY
+)
 
 # ---------------------------------------------------------------------------
-# miniaudio (audio playback) — fetched; we link the static lib (no local IMPLEMENTATION).
+# miniaudio (audio playback) - fetched; we link the static lib (no local IMPLEMENTATION).
 # ---------------------------------------------------------------------------
 set(MINIAUDIO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(MINIAUDIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)

@@ -20,6 +20,7 @@
 #include "Tomos/systems/physics/TPhysicsSystem.hh"
 #include "Tomos/systems/physics/TRigidBodyComponent.hh"
 #include "Tomos/ui/editor/TDebugDraw.hh"
+#include "Tomos/util/math/TDecompose.hh"
 #include "Tomos/util/math/TFrustum.hh"
 
 namespace Tomos
@@ -217,6 +218,41 @@ namespace Tomos
                             TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, origin, tip, IM_COL32( 255, 80, 80, 220 ), 2.0f );
                         } );
             }
+
+            if ( p_ctx.m_overlayLights )
+            {
+                for ( const TLightData& light : p_state.m_lights )
+                {
+                    const glm::vec3 origin = light.m_position;
+                    const ImU32     col    = light.m_type == 0 ? IM_COL32( 255, 220, 80, 220 )
+                                                               : ( light.m_type == 1 ? IM_COL32( 255, 180, 40, 240 ) : IM_COL32( 255, 140, 60, 240 ) );
+
+                    // Point: axis cross. Spot/dir: forward arrow (local -Z).
+                    if ( light.m_type == 0 )
+                    {
+                        constexpr float kR = 0.6f;
+                        TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, origin + glm::vec3( -kR, 0, 0 ), origin + glm::vec3( kR, 0, 0 ), col, 2.0f );
+                        TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, origin + glm::vec3( 0, -kR, 0 ), origin + glm::vec3( 0, kR, 0 ), col, 2.0f );
+                        TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, origin + glm::vec3( 0, 0, -kR ), origin + glm::vec3( 0, 0, kR ), col, 2.0f );
+                        continue;
+                    }
+
+                    const float     arrowLen = light.m_type == 1 ? 12.0f : std::min( light.m_maxRange * 0.35f, 12.0f );
+                    const glm::vec3 tip      = origin + light.m_direction * arrowLen;
+                    TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, origin, tip, col, 2.5f );
+
+                    // Arrowhead in a plane roughly facing the camera.
+                    glm::vec3 side = glm::cross( light.m_direction, glm::vec3( 0.0f, 1.0f, 0.0f ) );
+                    if ( glm::dot( side, side ) < 1e-4f ) side = glm::cross( light.m_direction, glm::vec3( 1.0f, 0.0f, 0.0f ) );
+                    side                 = glm::normalize( side ) * ( arrowLen * 0.12f );
+                    const glm::vec3 up   = glm::normalize( glm::cross( side, light.m_direction ) ) * ( arrowLen * 0.12f );
+                    const glm::vec3 base = tip - light.m_direction * ( arrowLen * 0.18f );
+                    TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, tip, base + side, col, 2.0f );
+                    TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, tip, base - side, col, 2.0f );
+                    TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, tip, base + up, col, 2.0f );
+                    TDebugDraw::line( p_dl, p_state.m_viewProj, pos, size, tip, base - up, col, 2.0f );
+                }
+            }
         }
 
         void applyGizmo( TSceneEditorContext& p_ctx, const TFrameState& p_state )
@@ -266,8 +302,9 @@ namespace Tomos
                     if ( rb->isDynamic() )
                     {
                         // Physics sim pose is world-space; local t is wrong when parented.
-                        rb->teleportTo( glm::vec3( node->worldMatrix()[ 3 ] ) );
-                        rb->m_linearVelocity = glm::vec3( 0.0f );
+                        const TTRS world = decomposeTRS( node->worldMatrix() );
+                        rb->teleportTo( world.m_translation, world.m_rotation );
+                        rb->stop();
                     }
                 }
             }
@@ -309,7 +346,7 @@ namespace Tomos
             ImGui::Dummy( avail );
             ImDrawList* dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled( p_ctx.m_viewportPos, ImVec2( p_ctx.m_viewportPos.x + avail.x, p_ctx.m_viewportPos.y + avail.y ), IM_COL32( 30, 30, 35, 255 ) );
-            dl->AddText( ImVec2( p_ctx.m_viewportPos.x + 12, p_ctx.m_viewportPos.y + 12 ), IM_COL32( 180, 180, 180, 255 ), "Waiting for scene target…" );
+            dl->AddText( ImVec2( p_ctx.m_viewportPos.x + 12, p_ctx.m_viewportPos.y + 12 ), IM_COL32( 180, 180, 180, 255 ), "Waiting for scene target..." );
         }
 
         auto* gpu = TApplication::get().gpu();
@@ -320,7 +357,7 @@ namespace Tomos
             drawOverlays( p_ctx, state, dl );
 
             // Fly-cam disables the cursor (ImGuiConfigFlags_NoMouse). Keep
-            // ImGuizmo idle in that mode — otherwise a mid-drag Tab can leave
+            // ImGuizmo idle in that mode - otherwise a mid-drag Tab can leave
             // IsUsing stuck and Manipulate corrupts TRS from virtual mouse deltas.
             const bool uiMouse = ( ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NoMouse ) == 0;
             ImGuizmo::BeginFrame();

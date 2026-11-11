@@ -105,7 +105,7 @@ namespace Tomos
             return { slot.m_ring.handle(), static_cast<VkDeviceSize>( offset ) };
         }
 
-        // Does not fit in the remaining ring — one-shot staging. Keeps the
+        // Does not fit in the remaining ring - one-shot staging. Keeps the
         // persistent 4 MiB ring from permanently growing after a large asset load.
         TVkBuffer oneshot( m_device, m_physDevice, p_size, TBufUsage::CopySrc | TBufUsage::Staging );
         oneshot.upload( p_data, 0, p_size );
@@ -272,7 +272,7 @@ namespace Tomos
                 mipBarrier( level - 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, srcWriteStage,
                             VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT );
 
-                // Destination mip starts UNDEFINED → TRANSFER_DST.
+                // Destination mip starts UNDEFINED -> TRANSFER_DST.
                 mipBarrier( level, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                             VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT );
 
@@ -357,6 +357,8 @@ namespace Tomos
         sceneUbo.m_clusterGrid   = glm::uvec4( g_kClusterX, g_kClusterY, g_kClusterZ, g_kMaxLightsPerCluster );
         sceneUbo.m_debug         = glm::uvec4( static_cast<uint32_t>( m_frameState.m_debugMode ), 0u, 0u, 0u );
         sceneUbo.m_time          = m_frameState.m_time;
+        sceneUbo.m_ambient       = glm::vec4( m_frameState.m_ambient, 0.0f );
+
         p_frame.m_sceneUBO.upload( &sceneUbo, 0, sizeof( TSceneUBO ) );
 
         if ( !m_frameState.m_instances.empty() )

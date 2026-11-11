@@ -1,8 +1,8 @@
 # Build / feature options for Tomos.
 #
 # Compile macros (set on targets, not here):
-#   TOMOS_DEBUG=0|1  — Debug config only (validation, debug logs, perf stats)
-#   TOMOS_EDITOR=1   — PUBLIC when linking TomosEditor
+#   TOMOS_DEBUG=0|1 - Debug config only (validation, debug logs, perf stats)
+#   TOMOS_EDITOR=1 - PUBLIC when linking TomosEditor
 
 option(TOMOS_BUILD_EDITOR "Build TomosEditor library (docked scene editor)" ON)
 

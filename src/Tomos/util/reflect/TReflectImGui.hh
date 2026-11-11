@@ -8,6 +8,7 @@
 #include <string>
 #include <type_traits>
 
+#include "Tomos/util/memory/THandle.hh"
 #include "Tomos/util/reflect/TReflectEnum.hh"
 
 #if !defined( __cpp_impl_reflection ) || __cpp_impl_reflection < 202400L
@@ -127,6 +128,11 @@ namespace Tomos::Reflect
                         changed = ImGui::ColorEdit4( label, &p_obj.[:m:].x ) || changed;
                     else
                         changed = ImGui::DragFloat4( label, &p_obj.[:m:].x, 0.05f ) || changed;
+                }
+                else if constexpr ( std::is_same_v<MT, TNodeHandle> )
+                {
+                    // Pool handles are not edited here - JSON uses stable node ids.
+                    ImGui::TextDisabled( "%s: %s", label, p_obj.[:m:] ? "set" : "none" );
                 }
             }
         }

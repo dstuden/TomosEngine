@@ -8,7 +8,7 @@ namespace Tomos
     enum class TMeshTechniqueId : uint32_t
     {
         Forward = 0,
-        Water   = 1,
+        Ground  = 1,
         Count
     };
 
@@ -56,7 +56,7 @@ namespace Tomos
     struct TMeshTechniqueCreateDesc
     {
         const char* m_staticVertSpv  = nullptr;
-        const char* m_skinnedVertSpv = nullptr;
+        const char* m_skinnedVertSpv = nullptr;  // nullptr: no skinned variants
         const char* m_fragSpv        = nullptr;
         const char* m_label          = "mesh";
         bool        m_createOpaque   = true;

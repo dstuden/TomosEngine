@@ -358,7 +358,7 @@ Order: **physics → editor UI → render populate**.
 | Edit                 | Dynamic body (playing)                                                    | Static / no body              | Paused |
 | -------------------- | ------------------------------------------------------------------------- | ----------------------------- | ------ |
 | **Position**         | Inspector/gizmo `teleportTo` + zero velocity (re-asserted while dragging) | Local write; physics reads it | Free   |
-| **Rotation / scale** | Physics is translation-only; collider size is `local × scale`             | Free                          | Free   |
+| **Rotation / scale** | Dynamics own world rotation (slerp'd); collider size is `local × scale`  | Free                          | Free   |
 
 
 Static floors re-read pose each step via `worldMatrix()`, so scale/move sliders
@@ -442,7 +442,17 @@ Stage runtime data with `tomos_deploy_runtime(MyGame ASSETS …)` so `assets/`,
 
 ### Compiler / C++26 reflection
 
-Tomos targets **C++26** and uses **P2996 static reflection** (`<meta>`, annotations, expansion statements) for enum↔string helpers, POD component JSON/ImGui field codecs, and registry stubs under `Tomos/util/reflect/`.
+Tomos targets **C++26** and uses **P2996 static reflection** (`<meta>`, annotations, expansion statements) for enum↔string helpers, component/script JSON + ImGui field codecs, and registry stubs under `Tomos/util/reflect/`.
+
+`Reflect::saveFields` / `loadFields` / `editFields` walk **public base-class fields first**, then the most-derived type (so `makePodComponent<DerivedCamera>()` picks up base FOV/near/far). Supported field types: scalars, enums, `std::string`, `glm::vec2/3/4` / `quat` / `mat4`, `TNodeHandle`, asset/bag refs (`TMeshAssetRef`, `TClipAssetRef`, `TBagAnimatedTextureRef`, `TBagAudioRef`), nested reflected aggregates, `std::vector<T>`, and `std::unordered_map<std::string, T>`.
+
+**Annotations:** `Skip` (omit), `Flatten` (merge child fields into the parent JSON — used for asset refs so `asset` / `clip` / `texturePath` stay flat), `JsonKey`, UI hints (`UiLabel`, `UiRange`, `Degrees`, `UiColor`, `UiSkip`), `ComponentMeta{ type, label }` for ECS registry identity, and `DataMeta{ type, label }` for **non-component game-state** aggregates.
+
+**Game state (`DataMeta`):** Put inventory, calendars, survival stats, and similar data on scripts (or other reflected owners) as **public** nested aggregates annotated with `DataMeta` (`Reflect::dataMeta<T>()` reads `type`/`label`). They ride the same `saveFields` / `loadFields` path — scalars, enums, strings, glm, handles, `vector` / `string` maps, and nested aggregates. Private members are invisible to Reflect. These are **not** `TComponent`s — keep them out of `components/` / `*Component.hh` naming, and do not invent no-system ECS types just to persist game data.
+
+**Convention:** persist refs publicly; `Skip` GPU/runtime pointers and caches; put post-load fix-ups in a public `void onLoaded()` member (detected automatically and inherited by derived components), or pass a context-taking post-load hook to `makePodComponent` when the bag/GPU is needed. Optional `syncSaveRefs(assets|bag)` fills empty refs from live pointers before save. Public `TNodeHandle` members serialize as stable **node ids**; scene load queues unresolved ids and `TComponentRegistry::wireNodeHandles` binds them, then `wireSkinnedJoints` refreshes joint `m_node` pointers.
+
+Register with `components.registerType(Reflect::makePodComponent<T>())` (optionally `makePodComponent<T>(postLoad)`) — no per-type JSON lambdas. Scripts: `TScriptRegistry::registerType<T>("Name")` also registers field save/load; script JSON is `{ "type":"script", "script":"Name", ...fields }`.
 
 | Toolchain | Status |
 |-----------|--------|
@@ -479,8 +489,9 @@ Useful components today:
 | `TSpriteComponent`                         | `TSpriteSystem`    | World-space billboard / sprite                           |
 | `TParticleEmitterComponent`                | `TParticleSystem`  | GPU additive particle emitter                            |
 | `TAudioComponent`                          | `TAudioSystem`     | 2D / spatial sound emitter                               |
-| `TRigidBodyComponent`                      | `TPhysicsSystem`   | Dynamic body (fixed-step integrate)                      |
-| `TColliderComponent`                       | `TPhysicsSystem`   | Sphere / OBB (static or with body; layer+mask filter)    |
+| `TRigidBodyComponent`                      | `TPhysicsSystem`   | Dynamic body (fixed-step linear + angular)               |
+| `TColliderComponent`                       | `TPhysicsSystem`   | Sphere / OBB / Capsule / Cylinder (layer+mask filter)    |
+| `TSpringComponent`                         | `TPhysicsSystem`   | Distance spring-damper (node↔node or world anchor)       |
 | `TScriptComponent`                         | `TScriptSystem`    | Per-frame gameplay code (`update(dt)`)                   |
 
 
@@ -494,7 +505,7 @@ Hierarchy matters: a flashlight parented under the camera moves with it automati
 NDC (Y down). Depth is **0 → 1** (`GLM_FORCE_DEPTH_ZERO_TO_ONE` in CMake).
 Frustum extraction and fog all assume that convention — do not drop
 either without updating `TFrustum.hh` and the post shaders.
-- Defaults are near `0.1` / far `1000`; A typical game uses a tighter near (`0.05`).
+- Defaults are near `0.05` / far `1000`
 
 
 
@@ -593,7 +604,7 @@ Prefer scripts for camera controllers, spawners, door logic, etc. Prefer new **s
 
 ### Physics (fixed timestep)
 
-`TPhysicsSystem` uses a Gaffer-style accumulator: render/`dt` stays variable; only physics steps at `1/60` (max 8 substeps, frame clamp 0.25s). After stepping it writes an **interpolated** translation (`mix(previous, current, alpha)`) so motion stays smooth when the display rate ≠ 60. Order each frame: **scripts → physics → animation →** `computeTransforms`. Physics reads poses with `worldMatrix()` (see [Transforms](#transforms--locals-cached-globals-worldmatrix) above) because it runs before the cache is filled.
+`TPhysicsSystem` uses a Gaffer-style accumulator: render/`dt` stays variable; only physics steps at `1/60` (max 8 substeps, frame clamp 0.25s). After stepping it writes an **interpolated** pose (`mix` translation + `slerp` orientation by leftover alpha) so motion stays smooth when the display rate ≠ 60. Order each frame: **scripts → physics → animation ->** `computeTransforms`. Physics reads poses with `worldMatrix()` (see [Transforms](#transforms--locals-cached-globals-worldmatrix) above) because it runs before the cache is filled. Each fixed step runs **springs → integrate (linear + angular) → collide/resolve**.
 
 **Broadphase** rebuilds a uniform spatial hash each fixed step (`TPhysicsSystem::m_broadphaseCellSize`, default 2 world units). Candidate pairs share a cell, then AABB + narrowphase run as before.
 
@@ -608,9 +619,8 @@ Prefer scripts for camera controllers, spawners, door logic, etc. Prefer new **s
 Scripts already receive the same variable app `dt` as the rest of the frame
 (`TApplication` / `TTime` → `TSceneLayer` → `TScriptSystem`). Prefer that for
 gameplay / camera motion. Physics advances with the bound `TTime::fixedDt()`
-(default `TTime::g_kDefaultFixedDt` = 1/60) — `TSceneLayer` calls
-`TPhysicsSystem::setTime(&app.time())` so physics does not include
-`TApplication`. Do not drive dynamic bodies with variable `dt`. Change the step
+(default `TTime::g_kDefaultFixedDt` = 1/60), bound through `TSystem::bind`
+(`TSystemContext::m_time`) so physics does not include `TApplication`. Do not drive dynamic bodies with variable `dt`. Change the step
 with `time().setFixedDt(...)`.
 
 ```cpp
@@ -620,8 +630,8 @@ auto& body = node.emplaceComponent<TRigidBodyComponent>();
 body.setMass(1.0f);
 
 auto& col = node.emplaceComponent<TColliderComponent>();
-col.m_shape = TColliderShape::Sphere; // or Box + m_halfExtents
-col.m_radius = 0.5f;                  // local; × max|node scale|
+col.m_shape = TColliderShape::Sphere; // or Box / Capsule / Cylinder
+col.m_radius = 0.5f;                  // Sphere: x max|scale|; Capsule/Cylinder: x max(|sx|,|sz|)
 col.m_layer = TPhysicsLayer::g_dynamic;
 col.m_mask  = TPhysicsLayer::g_static | TPhysicsLayer::g_dynamic | TPhysicsLayer::g_trigger;
 
@@ -629,10 +639,27 @@ col.m_mask  = TPhysicsLayer::g_static | TPhysicsLayer::g_dynamic | TPhysicsLayer
 // col.m_halfExtents = { 0.5f, 0.5f, 0.5f };
 // node.m_transform.setScale({ 4.0f, 0.3f, 4.0f });
 
-// Forces from scripts (same frame, before physics update):
+// Capsule / Cylinder along local +Y (shaft half-length; capsule also has hemispheres of m_radius):
+// col.m_shape = TColliderShape::Capsule; // or Cylinder
+// col.m_radius = 0.5f;
+// col.m_halfHeight = 0.5f;              // × |sy|
+
+// Forces / torques from scripts (same frame, before physics update):
 body.addForce({ 0, 10, 0 });
+body.addTorque({ 0, 2, 0 });
+body.addForceAtPoint({ 0, 10, 0 }, worldPoint, /*com=*/node.worldMatrix()[3]);
 // Snap sim pose (don't write dynamic transform directly — it is interpolated):
 body.teleportTo({ 0, 4, 0 });
+// body.teleportTo({ 0, 4, 0 }, glm::quat{1,0,0,0});
+
+// Distance spring (owner = endpoint A; other node or world anchor = B):
+auto& spring = node.emplaceComponent<TSpringComponent>();
+spring.m_other = other.handle();          // or spring.m_useWorldAnchor = true; spring.m_worldAnchor = {…};
+spring.m_restLength = -1.0f;              // capture on first fixed step
+spring.m_stiffness = 100.0f;
+spring.m_damping = 5.0f;
+// Optional attachment offsets (torque via force-at-point):
+// spring.m_localOffsetA = { 0.5f, 0, 0 };
 
 // Trigger zone (no resolve; enter / stay / exit via callback):
 auto& zoneCol = zone.emplaceComponent<TColliderComponent>();
@@ -645,7 +672,7 @@ zoneCol.m_onOverlap = [](TSceneNode& /*self*/, TSceneNode& other, TOverlapPhase 
 };
 ```
 
-Translation only for dynamics (no angular / visual rolling yet); **dynamic vs static** and **dynamic–dynamic** contacts; **trigger** colliders report enter / stay / exit via `TColliderComponent::m_onOverlap` (and optional `TPhysicsSystem::setOverlapListener`). Box–box uses SAT (no sphere-shell approx). Collider sizes are **local × node scale** (so `0.5` hugs the unit box/sphere meshes). Zero local size is zero volume, not “auto-fit.” Box colliders honor node **rotation** (OBB). Contact bounce uses `m_restitution` only when inbound normal speed ≥ `TPhysicsSystem::g_kRestNormalSpeed` (0.5); slower contacts settle so gravity doesn’t leave a permanent micro-bounce. Best with root-level nodes. A typical smoke test uses a lit **box floor** (`Static`), two **UV-sphere balls** (`Dynamic`, dyn–dyn push), and a **trigger zone** (`Trigger` with mask `Dynamic`) — build those nodes in your layer; nothing ships pre-named.
+Dynamics use **linear + angular** state (Gaffer 3D): quaternion orientation, body-space inertia diagonal from sphere/box/capsule/cylinder collider, `addForceAtPoint` / `addTorque`, and contact impulses that use point velocity `v + ω × r`. Render interpolation `slerp`s orientation. Contacts remain **impulse-based** (not spring collision). **Springs** (`TSpringComponent`) apply Hooke + damper forces each fixed substep before integrate — node↔node or world anchor, with optional local attachment offsets. **Trigger** colliders report enter / stay / exit via `TColliderComponent::m_onOverlap` (and optional `TPhysicsSystem::setOverlapListener`). Box–box uses SAT; capsule/cylinder use segment + radius (and flat caps for cylinder). Collider sizes are **local × node scale**. Contact bounce uses `m_restitution` only when inbound normal speed ≥ `TPhysicsSystem::g_kRestNormalSpeed` (0.5). Best with root-level nodes.
 
 ---
 
@@ -706,8 +733,20 @@ Materials live in [TVkMaterial.hh](../src/Tomos/gpu/vulkan/TVkMaterial.hh).
   - binding 3 emission  
   - binding 4 normal
 - A **mesh technique** (`TMeshTechniqueId`) — which shader/pipeline the material uses
-(`Forward` by default, `Water` for stylized water). Pipelines live on
+(`Forward` by default, `Ground` for grid terrain). Pipelines live on
 `TVkClusteredRenderer::m_meshTechniques`; the material stores only the id.
+- An optional **storage buffer** at set 1 binding 5, filled from `TVkMaterialDesc::m_storageData`
+(bytes copied once into a host-visible SSBO, partially bound so most materials leave it empty).
+Its layout is defined by the technique.
+
+Mesh techniques also see the **bindless texture table** (`TVkTextureTable`, the one sprites use)
+at set 2; get a slot with `renderer->textureSlot( image )`.
+
+**Ground technique** (`ground.vert/.frag`): mesh UVs are cell coordinates and the storage buffer
+holds `{ width, height, pad, pad, GroundLayer layers[g_kMaxGroundLayers], uint ids[] }`, with one u8
+id per cell packed four per uint. Each `GroundLayer` is `{ vec4 tint; uint texSlot; float uvScale;
+float roughness; uint blend; }`. The fragment shader blends the four cells around it bilinearly,
+height-blended by layer brightness; layers with `blend = 0` never contribute.
 
 The forward shader samples **base + metallic-roughness**, **emission texture × emission factor**, and **normal maps** when `hasNormalMap` is set (TBN from mesh tangents). Meshes without Assimp tangents get a flat `(1,0,0,1)` fallback stream so pipelines can always bind tangents.
 
@@ -737,7 +776,7 @@ TVkMaterialDesc desc{};
 desc.m_baseColorFactor = { 1, 0.2f, 0.1f, 1 };
 desc.m_metallicFactor  = 0.0f;
 desc.m_roughnessFactor = 0.6f;
-desc.m_technique       = TMeshTechniqueId::Forward; // or Water
+desc.m_technique       = TMeshTechniqueId::Forward; // or Ground (+ m_storageData)
 desc.m_baseTexture     = &gpu->defaultTexture(); // or your uploaded TVkImage
 // …
 auto mat = std::make_unique<TVkMaterial>(
@@ -784,8 +823,8 @@ collides with an engine shader (flat `shaders/<name>.spv`).
 | `forward.vert`                                                                  | Vertex   | World pos / normal / UV / view depth                   |
 | `skinned.vert`                                                                  | Vertex   | 4-influence GPU skinning → world pos/normal            |
 | `forward.frag`                                                                  | Fragment | Cluster lookup + GGX + PCF shadows                     |
-| `water.vert`                                                                    | Vertex   | Forward-like + light Y wave displace (`scene.time`)    |
-| `water.frag`                                                                    | Fragment | Fresnel water tint + scrolled normals + cluster lights |
+| `ground.vert` / `ground.frag` | Vertex / Fragment | Grid terrain: per-cell ids + layer table (storage buffer), bindless layer textures |
+| `common/mesh_vert.glsl` / `common/mesh_shading.glsl` | Includes | Shared mesh vertex transform and clustered GGX shading (forward + ground) |
 | `sprite.vert`                                                                   | Vertex   | Vertex-pulled billboard quads from the sprite SSBO     |
 | `sprite.frag`                                                                   | Fragment | Unlit textured tint, alpha-blended                     |
 | `particle_sim.comp`                                                             | Compute  | Update / emit / free-list GPU particle pool            |
@@ -890,7 +929,7 @@ no growing switch. Unsupported slots are `VK_NULL_HANDLE` and that draw is skipp
 4. Set `TVkMaterialDesc::m_technique` (and usually `m_alphaMode`) on the material.
 
 `TSceneUBO::m_time` / `scene.time` is filled each frame from `TTime::elapsed()`
-for animated techniques (e.g. Water).
+for animated techniques.
 
 ---
 
@@ -905,16 +944,17 @@ for animated techniques (e.g. Water).
 `TLightComponent` fields drive `TLightSystem::populate` → `TLightData` → shaders.
 
 
-| Type        | `m_type` in GPU | Shadow support                                                       |
-| ----------- | --------------- | -------------------------------------------------------------------- |
-| Point       | 0               | Yes — 6 consecutive array layers (cubemap faces), far = `m_maxRange` |
-| Directional | 1               | Yes — frustum-fitted ortho VP, one array layer                       |
-| Spot        | 2               | Yes — perspective VP from outer cone, one array layer                |
+| Type        | `m_type` in GPU | Shadow support                                                                 |
+| ----------- | --------------- | ------------------------------------------------------------------------------ |
+| Point       | 0               | Yes — 6 consecutive array layers (cubemap faces), far = `m_maxRange`           |
+| Directional | 1               | Yes — 4 CSM cascades (camera-fitted ortho + texel snap), consecutive layers    |
+| Spot        | 2               | Yes — perspective VP from outer cone, one array layer                          |
 
 
 Limits (constants in `TRenderLimits.hh`, re-exported via `TVkPass.hh`): 128 lights,
 16 shadow-map layers @ 2048² (`g_kMaxShadowMaps`), 64 lights per cluster. Point
 casters consume **6 layers** each (`g_kPointShadowFaces` in `TPointShadow.hh`).
+Directional casters consume **4 layers** (`g_kDirShadowCascades` in `TDirShadow.hh`).
 
 ### To add a new light behaviour
 
@@ -926,15 +966,35 @@ casters consume **6 layers** each (`g_kPointShadowFaces` in `TPointShadow.hh`).
 
 ### Shadow knobs
 
-- Ortho size for the sun: `kDirShadowHalfSize` / `kDirShadowDepth` in `TLightSystem.cc`.
+- Directional CSM: `g_kDirShadowCascades`, `g_kDirShadowMaxDistance` (280),
+  `g_kDirShadowSplitLambda` in `TDirShadow.hh`. Cascades are fitted to the
+  camera frustum along the light direction (sun node position is ignored).
+  Z padding scales up for low sun so long shadows are not clipped.
+- Soft PCF / cascade blend: `common/shadow.glsl` (Poisson disk; used by
+  the mesh techniques via `common/mesh_shading.glsl`).
 - Point cubemap near plane: `g_kPointShadowNear` in `TPointShadow.hh` (must match
 `point_shadow.glsl`). Far plane is the light’s `m_maxRange`.
 - Bias / slope: raster state in `TVkClusteredRenderer::createPipelines` (shadow
-pipeline — constant 1.25, slope 1.75 today).
+pipeline — constant / slope depth bias) plus a tiny NDC bias in `shadow.glsl`.
 - Resolution / layer count: `g_kShadowMapSize` / `g_kMaxShadowMaps`.
 
 Meshes opt into casting via `TMeshComponent::m_castShadow` (default true).
-Forward ambient is a small constant (`base.rgb * 0.03` in `forward.frag`).
+Ambient comes only from lights of type `TLightType::Ambient`: `TLightSystem` sums their
+`color × intensity` into `TFrameState::m_ambient` → `SceneUBO.ambient` (they never enter the
+light list, clusters or shadows). No ambient light → no fill.
+
+**Lit sprites.** Sprites use the same scene set as meshes (sprite pipeline layout: set 0 scene,
+set 1 bindless textures, set 2 sprite SSBO) and `common/lighting.glsl`: ambient + clustered
+lights, diffuse only and mostly omnidirectional (`k_directional` in `sprite.frag`), no shadow
+maps. `TSpriteComponent::m_emissive` (0..1) mixes toward fullbright.
+
+**Shader includes.** `common/lighting.glsl` holds the scene UBO, light buffers, shadows, BRDF,
+`lightIncidence`, `shadeLight`, `clusterAt` and `applyDebugView`; `common/mesh_shading.glsl` adds
+the material bindings and `shadeSurface` for mesh techniques.
+
+**Tonemap / grade / vignette.** `TPostTonemap` (always last) applies exposure → ACES-fitted
+curve → lift/gamma/gain, contrast, saturation and tint (display space) → vignette. Fields are
+public and editable in the renderer debug panel; defaults are neutral (vignette off).
 
 ### Debug views (cluster visualization)
 
@@ -1058,13 +1118,16 @@ Alpha modes (`TSpriteAlphaMode`, the sprite analogue of material `TMatAlpha`):
 
 | Mode                 | Depth                                            | Draw order                                              | Use for                                   |
 | -------------------- | ------------------------------------------------ | ------------------------------------------------------- | ----------------------------------------- |
-| `Cutout` (default)   | Test + **write** for texels ≥ `m_alphaCutoff`    | With opaque meshes, before blend meshes                 | GIF/video boards, hard-edged icons        |
+| `Cutout` (default)   | Test + **write** for texels >= `m_alphaCutoff`    | With opaque meshes, before blend meshes                 | GIF/video boards, hard-edged icons, foliage |
 | `Blend`              | Test only, no write                              | Back-to-front after blend meshes, before particles      | Glows, fades, anything with tint alpha < 1 |
 
 Sprites draw in the same forward HDR/depth pass as meshes (unlit pipelines).
-Cutout writes depth so later blend/particles can occlude correctly. Blend
-sprites never write depth. Particles (additive) draw after the whole forward
-pass. Fog/bloom/tonemap still see sprite depth/color.
+Cutout writes depth so later blend/particles can occlude correctly. With MSAA
+(typically 4x), the cutout pipeline enables **alpha-to-coverage** and the
+fragment shader outputs screen-space coverage around `m_alphaCutoff` so
+billboard edges anti-alias under camera motion. Blend sprites never write
+depth. Particles (additive) draw after the whole forward pass. Fog/bloom/tonemap
+still see sprite depth/color.
 
 How it flows through the frame:
 
@@ -1075,8 +1138,8 @@ How it flows through the frame:
 2. `TVkGpu::startFrame` uploads them into the per-frame sprite SSBO (`g_kMaxSprites = 10 000`).
 3. `recordForwardPass` draws cutout batches after opaque/mask meshes, then blend
    batches after sorted blend meshes. `sprite.vert` expands each instance into a
-   quad (vertex pulling — no vertex buffers); `sprite.frag` samples texture × tint
-   and discards below the per-sprite cutoff.
+   quad (vertex pulling — no vertex buffers); `sprite.frag` samples texture × tint - 
+   blend discards below cutoff; cutout outputs coverage alpha for MSAA A2C.
 
 Sprites are unlit and never cast shadows.
 
@@ -1222,7 +1285,7 @@ Behaviour:
 | `TAudioClip`      | Path to a WAV / FLAC / MP3 / Ogg file (borrowed by emitters)           |
 | `TAudioComponent` | Per-node emitter — volume, pitch, loop, spatial range, `play` / `stop` |
 | `TAudioSystem`    | Owns the miniaudio engine; starts/stops voices in `lateUpdate`         |
-| Listener          | Follows the active camera at the start of `TAudioSystem::lateUpdate` (after `computeTransforms`); `TSceneLayer` wires the camera system via `setCameraSystem` |
+| Listener          | Follows the active camera at the start of `TAudioSystem::lateUpdate` (after `computeTransforms`); the camera system is looked up in `TAudioSystem::bind` |
 
 
 Spatial emitters use **linear attenuation** (miniaudio
@@ -1334,7 +1397,7 @@ to the editor background, and the Scene panel samples that texture.
 | `TConsolePanel`        | `TLogger` ring buffer (level filter / clear)                                                                   |
 | `TDebugDraw`           | World AABB/line projection into the Scene panel rect                                                           |
 | `TSceneSerializer`     | JSON save/load (`assets` preamble + `children` tree)                                                           |
-| `TComponentRegistry`   | Factory + serialize for camera/light/mesh/skinnedMesh/animator/sprite/particleEmitter/audio/rigidBody/collider |
+| `TComponentRegistry`   | Factory + serialize for camera/light/mesh/skinnedMesh/animator/sprite/particleEmitter/audio/rigidBody/collider/spring |
 | `TScriptRegistry`      | Script factories by type name (`FlyCamera`, …) for serializer + inspector                                      |
 | `TSceneResourceBag`    | Owned by `TScene` (`scene.resources()`): audio clips + loose textures                                          |
 
@@ -1376,8 +1439,9 @@ ImGuizmo gets a copy of `m_proj` with the Vulkan Y flip undone (OpenGL NDC);
 rendering and picking keep Vulkan Y-down.
 
 **Scene JSON** stores assets, the node tree, and components — including
-`{ "type": "script", "script": "<name>" }` for types registered in
-`TScriptRegistry`.
+scripts registered in `TScriptRegistry` with reflected public fields:
+
+`{ "type": "script", "script": "<name>", "camera": 12, "moveSpeed": 8.0 }`.
 
 Wire-up:
 
@@ -1394,9 +1458,11 @@ editor->context().m_afterLoad = [ptr] { ptr->bindGameplayHooks(); };
 pushOverlay(std::move(editor));
 ```
 
-Override `TScript::typeName()` to match the registered name so save round-trips
-instances created with `TScriptComponent::make<T>()`. Load also accepts a
-node-level shorthand `"script": "FlyCamera"`.
+`TScriptRegistry::registerType<T>("Name")` also records the name for `T`, so
+`TScript::typeName()` returns it and instances created with
+`TScriptComponent::make<T>()` round-trip without an override. Put persisted tunables /
+`TNodeHandle`s on **public** members; keep input caches private (not reflected).
+Load also accepts a node-level shorthand `"script": "FlyCamera"`.
 
 JSON sketch:
 
@@ -1406,21 +1472,23 @@ JSON sketch:
   "children": [ { "id": 12, "name": "Camera", "transform": { "t": [0,1.8,3], "r": […], "s": [1,1,1] },
                   "components": [
                     { "type": "camera", … },
-                    { "type": "script", "script": "FlyCamera" }
+                    { "type": "script", "script": "FlyCamera", "moveSpeed": 8.0 }
                   ],
                   "children": [] } ]
 }
 ```
 
-**Scripts:** registered types serialize/restore automatically. Unregistered
-scripts (empty `typeName()`) are skipped on save — use optional `m_afterLoad`
-for those, or for non-script glue (e.g. emitter pointer + Idle↔Walk
-blend graph).
+**Scripts:** registered types serialize/restore automatically (type name + public
+fields). Unregistered scripts (empty `typeName()`) are skipped on save — use
+optional `m_afterLoad` for those, or for non-script glue (e.g. emitter pointer +
+Idle↔Walk blend graph).
 
-**Borrowed resources:** meshes/materials/clips resolve by `{ asset, index|name }`.
-Audio/sprite/particle textures use paths in `TScene::resources()` (survive
+**Borrowed resources:** meshes/materials/clips resolve from flattened ref fields
+(`asset` / `meshIdx` / `materialIdx` / `clip`). Audio/sprite/particle textures use
+`TBagAnimatedTextureRef` / `TBagAudioRef` paths in `TScene::resources()` (survive
 `deactivate()`, destroyed with the scene). `TSceneSerializer` save/load uses that
-bag automatically — no separate bag argument.
+bag automatically — no separate bag argument. `assets[]` on save collects mesh
+refs and animator clips (including state-machine state clips).
 
 Default editor scene path is yours (e.g. `assets/scenes/level.json`). Startup always
 procedural-spawns; Scene → Save / Load is menu-only (Ctrl+S is unbound because
@@ -1457,7 +1525,7 @@ src/Tomos/
 │   ├── texture/                    # TAnimatedTextureSystem (GIF/WebP/video)
 │   ├── particle/                   # GPU additive emitters → TFrameState
 │   ├── audio/                      # TAudioClip + emitters (miniaudio)
-│   ├── physics/                    # rigid body + collider (fixed timestep)
+│   ├── physics/                    # rigid body + collider + spring (fixed timestep)
 │   ├── script/                     # gameplay hooks + TScriptRegistry
 │   └── asset/                      # TAssetHandles + TAssetSystem + TGltfLoader + TAssetLoadQueue
 ├── ui/
@@ -1475,6 +1543,7 @@ src/Tomos/
 │   ├── time/TTime.*                # pause-aware clock (dt / fixedDt / elapsed)
 │   ├── math/TFrustum.hh            # AABB + frustum plane tests (Vulkan 0–1 Z)
 │   ├── math/TPointShadow.hh        # point-light cubemap face VPs (CPU)
+│   ├── math/TDirShadow.hh          # directional CSM splits + cascade VPs (CPU)
 │   └── transform/TTransform.*
 └── gpu/
     ├── TRenderLimits.hh            # shared CPU/GPU soft caps (no Vulkan types)
@@ -1516,7 +1585,7 @@ docs/DEVELOPING.md                  # this file
 | Debug / editor UI             | `TSceneEditorLayer` or subclass `TUiLayer`           | Docked Scene/Hierarchy/Inspector/Renderer/Physics/Console; or custom `onUi()` |
 | Custom UI backend             | Implement `TUiBackend`, wrap in `TUiLayer`           | Same overlay path as ImGui                                                    |
 | Cull off-screen meshes        | Already on (`TMeshSystem` + `TVkMesh::m_aabb`)       | Check debug “frustum-culled” count                                            |
-| Physics / rigid bodies        | `TRigidBodyComponent` + `TColliderComponent`         | Fixed step in `TPhysicsSystem`; don’t put in renderer                         |
+| Physics / rigid bodies        | `TRigidBodyComponent` + `TColliderComponent` + `TSpringComponent` | Fixed step in `TPhysicsSystem`; don't put in renderer                  |
 | Switch rendering technique    | New renderer class, swap in `TVkGpu`                 | Same `TFrameState` contract                                                   |
 | Async glTF load               | `TAssetLoadQueue::requestLoad` + `tick`              | `instantiate` when Ready; see [Recipes](#recipes-api-snippets)                |
 | Named input actions           | `TActionMap` bind + `down` / `value`                 | Contexts: Gameplay / UI / Any                                                 |
@@ -1580,6 +1649,15 @@ scene().addChild(&floor);
 
 Also `makePlane` and `makeUVSphere(gpu, segments, rings)`.
 
+For a placeholder that should survive save/load, register it as a named asset instead:
+
+```cpp
+TVkMaterialDesc mat{};
+mat.m_baseColorFactor = { 0.9f, 0.3f, 0.2f, 1.0f };
+if (TGpuAsset* box = TMeshPrimitives::boxAsset(*gpu, app.assetSystem(), "MyGame.Crate", mat))
+    node.emplaceComponent<TMeshComponent>(box->mesh(0), box->material(0));
+```
+
 ### Config — `tomos.json`
 
 `TApplication` loads `tomos.json` (or a path you pass / `TPath::setConfigPath`) via
@@ -1635,11 +1713,11 @@ keep raw pointers into the old scene’s level store across `switchPoint`.
    translucent surfaces can still look wrong — use Mask for cutouts when possible.
 6. **Point lights cast cubemap shadows** when `m_castShadow` is set: six
   consecutive shadow-array layers, face VPs from `TPointShadow.hh` /
-   `point_shadow.glsl`. Spot + directional still use one layer each. Direction /
-   spot direction comes from the node’s local **−Z**. Directional shadow coverage
-   is a fixed ortho around the sun node (`kDirShadowHalfSize` /
-   `kDirShadowDepth` in `TLightSystem`); rotate the sun, don’t rely on
-   translating it for coverage.
+   `point_shadow.glsl`. Spot uses one layer; directional uses **4 CSM
+   cascades** (`TDirShadow.hh`) fitted to the camera frustum along the light
+   direction. Direction / spot direction comes from the node's local **-Z**.
+   Rotate the sun for aim; translating the sun node does not move the
+   directional shadow volume (gizmo-only).
 7. **Validation layers.** Enable them only in Debug (`TOMOS_DEBUG`);
   Release turns them off for usable profiles. Fix every validation ERROR in
    Debug before chasing “why is it dark.”

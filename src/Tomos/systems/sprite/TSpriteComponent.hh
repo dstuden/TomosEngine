@@ -2,33 +2,54 @@
 
 #include <glm/glm.hpp>
 
+#include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/gpu/TBillboardMode.hh"
 #include "Tomos/gpu/TSpriteAlphaMode.hh"
+#include "Tomos/gpu/TSpriteShadowMode.hh"
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/asset/TAssetHandles.hh"
+#include "Tomos/util/reflect/TReflectAttr.hh"
 
 namespace Tomos
 {
-    class TVkImage;
+    class TVkGpu;
 
     // Texture from TSceneResourceBag (see TAssetHandles.hh).
-    class TSpriteComponent : public TComponent
+    class TOMOS_ANN( Reflect::ComponentMeta{ "sprite", "Sprite" } ) TSpriteComponent : public TComponent
     {
     public:
-        explicit TSpriteComponent( const TVkImage* p_texture = nullptr ) : m_texture( p_texture ) {}
+        TSpriteComponent() = default;
+        explicit TSpriteComponent( const TVkImage* p_texture ) : m_texture( p_texture ) {}
 
-        TBagAnimatedTextureRef m_animRef{};
-        const TVkImage*        m_texture = nullptr;
+        TOMOS_ANN( Reflect::Flatten{} ) TBagAnimatedTextureRef m_animRef {};
 
-        glm::vec2      m_size     = { 1.0f, 1.0f };
-        glm::vec4      m_color    = { 1.0f, 1.0f, 1.0f, 1.0f };
-        glm::vec2      m_uvMin    = { 0.0f, 0.0f };
-        glm::vec2      m_uvMax    = { 1.0f, 1.0f };
-        float          m_rotation = 0.0f;
-        TBillboardMode m_mode     = TBillboardMode::Spherical;
-        bool           m_visible  = true;
+        glm::vec2 m_size     = { 1.0f, 1.0f };
+        glm::vec4 m_color    = { 1.0f, 1.0f, 1.0f, 1.0f };
+        glm::vec2 m_uvMin    = { 0.0f, 0.0f };
+        glm::vec2 m_uvMax    = { 1.0f, 1.0f };
+        float     m_rotation = 0.0f;
+        // Point of the quad that sits on the node position, in billboard space: (0.5, 0.5) =
+        // centre, (0.5, 0) = bottom centre (stands on the ground). Rotation turns about it.
+        glm::vec2      m_pivot   = { 0.5f, 0.5f };
+        TBillboardMode m_mode    = TBillboardMode::Spherical;
+        bool           m_visible = true;
+        // Never moves: kept in a spatial grid. Leave false for movers.
+        bool m_static = false;
+
+        TSpriteShadowMode m_shadowMode = TSpriteShadowMode::None;
+        // Contact shadow radius as a fraction of width; 0 = none.
+        float m_shadowContactRadius = 0.0f;
 
         TSpriteAlphaMode m_alphaMode   = TSpriteAlphaMode::Cutout;
         float            m_alphaCutoff = 0.5f;
+
+        // 0 = lit, 1 = fullbright
+        TOMOS_ANN( Reflect::UiRange{ 0.0f, 1.0f } ) float m_emissive = 0.0f;
+
+        TOMOS_ANN( Reflect::Skip{} ) const TVkImage* m_texture = nullptr;
+
+        void syncSaveRefs( const TSceneResourceBag& p_bag ) { p_bag.fillAnimRefFromImage( m_animRef, m_texture ); }
+
+        void rebind( TSceneResourceBag& p_bag, TVkGpu& p_gpu ) { p_bag.bindTexture( p_gpu, m_texture, m_animRef ); }
     };
 }  // namespace Tomos

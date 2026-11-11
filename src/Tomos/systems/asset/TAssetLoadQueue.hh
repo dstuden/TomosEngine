@@ -65,7 +65,6 @@ namespace Tomos
 
         void tick( TScene& p_scene );
 
-        // Main thread only — pumps tick until Ready/Failed.
         void waitUntilReady( TAssetLoadHandle p_handle, TScene& p_scene );
         void waitUntil( const std::function<bool()>& p_pred, TScene& p_scene );
 

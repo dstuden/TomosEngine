@@ -105,6 +105,7 @@ namespace Tomos
         TProperty<std::string>  m_windowTitle{ this, "windowTitle", "Tomos Engine", "General", "Window Title" };
         TProperty<std::string>  m_windowMode{ this, "windowMode", "windowed", "Video", "windowed | borderless | exclusive" };
         TProperty<std::string>  m_presentMode{ this, "presentMode", "mailbox", "Video", "fifo | mailbox | immediate" };
+        TProperty<unsigned int> m_msaa{ this, "msaa", 4, "Video", "MSAA samples: 1 | 2 | 4 | 8 (clamped to device support)" };
     };
 
     template<typename T>

@@ -45,7 +45,7 @@ namespace Tomos
             root->m_parent = nullptr;
         }
 
-        // Preorder collect, then reverse → post-order (leaves first) so children's
+        // Preorder collect, then reverse -> post-order (leaves first) so children's
         // m_parent never observe a destroyed parent slot mid-walk.
         std::vector<TSceneNode*> order;
         std::vector<TSceneNode*> stack{ root };

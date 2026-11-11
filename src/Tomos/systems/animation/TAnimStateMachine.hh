@@ -6,16 +6,17 @@
 
 #include "Tomos/systems/animation/TAnimationClip.hh"
 #include "Tomos/systems/asset/TAssetHandles.hh"
+#include "Tomos/util/reflect/TReflectAttr.hh"
 
 namespace Tomos
 {
     struct TAnimState
     {
-        std::string           m_name;
-        TClipAssetRef         m_clipRef{};
-        const TAnimationClip* m_clip    = nullptr;
-        float                 m_speed   = 1.0f;
-        bool                  m_looping = true;
+        std::string m_name;
+        TOMOS_ANN( Reflect::Flatten{} ) TClipAssetRef m_clipRef {};
+        TOMOS_ANN( Reflect::Skip{} ) const TAnimationClip* m_clip = nullptr;
+        float m_speed                                             = 1.0f;
+        bool  m_looping                                           = true;
     };
 
     struct TAnimTransition
@@ -30,10 +31,11 @@ namespace Tomos
     class TAnimStateMachine
     {
     public:
-        bool                         m_enabled = false;
-        std::vector<TAnimState>      m_states;
-        std::vector<TAnimTransition> m_transitions;
-        std::string                  m_current;
+        bool                                  m_enabled = false;
+        std::vector<TAnimState>               m_states;
+        std::vector<TAnimTransition>          m_transitions;
+        std::string                           m_current;
+        std::unordered_map<std::string, bool> m_bools;
 
         void clear()
         {
@@ -50,8 +52,7 @@ namespace Tomos
             return addState( std::move( p_name ), TClipAssetRef{}, p_clip, p_speed, p_looping );
         }
 
-        TAnimState& addState( std::string p_name, TClipAssetRef p_ref, const TAnimationClip* p_clip, float p_speed = 1.0f,
-                              bool p_looping = true )
+        TAnimState& addState( std::string p_name, TClipAssetRef p_ref, const TAnimationClip* p_clip, float p_speed = 1.0f, bool p_looping = true )
         {
             TAnimState s;
             s.m_name    = std::move( p_name );
@@ -138,8 +139,7 @@ namespace Tomos
         }
 
     private:
-        std::unordered_map<std::string, bool> m_bools;
-        std::string                           m_pendingRequest;
+        std::string m_pendingRequest;
 
         [[nodiscard]] float fadeFor( const std::string& p_from, const std::string& p_to ) const
         {

@@ -96,7 +96,7 @@ namespace Tomos
 
     void TApplication::initGpu( bool p_validation )
     {
-        m_gpu = std::make_unique<TVkGpu>( m_window->getNativeWindow(), p_validation );
+        m_gpu = std::make_unique<TVkGpu>( m_window->getNativeWindow(), p_validation, static_cast<unsigned int>( config().m_msaa ) );
         m_gpu->setSwapchainPresentPolicy( TVkGpu::presentPolicyFromString( static_cast<const std::string&>( config().m_presentMode ) ) );
         m_assetLoadQueue.setGpu( m_gpu.get() );
     }

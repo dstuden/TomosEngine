@@ -63,7 +63,7 @@ namespace Tomos
             n->m_transform.setLocalTRS( nd.m_translation, nd.m_rotation, nd.m_scale );
             nodes.push_back( n );
             if ( !byName.emplace( nd.m_name, n ).second )
-                TLOG_WARN() << "[TGpuAsset] Duplicate Assimp node name '" << nd.m_name << "' — skin binds keep the first occurrence\n";
+                TLOG_WARN() << "[TGpuAsset] Duplicate Assimp node name '" << nd.m_name << "' - skin binds keep the first occurrence\n";
         }
 
         for ( size_t i = 0; i < m_nodes.size(); ++i )

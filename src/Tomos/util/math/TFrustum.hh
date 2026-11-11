@@ -13,6 +13,20 @@ namespace Tomos
 
         [[nodiscard]] bool valid() const { return m_min.x <= m_max.x; }
 
+        [[nodiscard]] static TAABB invalid() { return { glm::vec3( 1.0f ), glm::vec3( 0.0f ) }; }
+
+        void expand( const TAABB& p_o )
+        {
+            if ( !p_o.valid() ) return;
+            if ( !valid() )
+            {
+                *this = p_o;
+                return;
+            }
+            m_min = glm::min( m_min, p_o.m_min );
+            m_max = glm::max( m_max, p_o.m_max );
+        }
+
         [[nodiscard]] glm::vec3 center() const { return 0.5f * ( m_min + m_max ); }
 
         [[nodiscard]] std::array<glm::vec3, 8> corners() const
@@ -54,7 +68,7 @@ namespace Tomos
         p_planes[ 3 ] = glm::vec4( m[ 0 ][ 3 ] - m[ 0 ][ 1 ], m[ 1 ][ 3 ] - m[ 1 ][ 1 ], m[ 2 ][ 3 ] - m[ 2 ][ 1 ],
                                    m[ 3 ][ 3 ] - m[ 3 ][ 1 ] );  // top
         p_planes[ 4 ] = glm::vec4( m[ 0 ][ 2 ], m[ 1 ][ 2 ], m[ 2 ][ 2 ],
-                                   m[ 3 ][ 2 ] );  // near (z' ≥ 0)
+                                   m[ 3 ][ 2 ] );  // near (z' >= 0)
         p_planes[ 5 ] = glm::vec4( m[ 0 ][ 3 ] - m[ 0 ][ 2 ], m[ 1 ][ 3 ] - m[ 1 ][ 2 ], m[ 2 ][ 3 ] - m[ 2 ][ 2 ],
                                    m[ 3 ][ 3 ] - m[ 3 ][ 2 ] );  // far
 
@@ -77,7 +91,7 @@ namespace Tomos
         return true;
     }
 
-    // Signed-distance sphere test (planes point inward; outside any plane ⇒ culled).
+    // Signed-distance sphere test (planes point inward; outside any plane => culled).
     inline bool sphereIntersectsFrustum( const glm::vec3& p_center, float p_radius, const glm::vec4 p_planes[ 6 ] )
     {
         for ( int i = 0; i < 6; ++i )

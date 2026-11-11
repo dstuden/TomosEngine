@@ -89,7 +89,7 @@ void main()
     {
         const Light light = lights[ i ];
 
-        if ( light.type == 1u )  // directional — affects everything
+        if ( light.type == 1u )  // directional - affects everything
         {
             local[ count++ ] = i;
             continue;

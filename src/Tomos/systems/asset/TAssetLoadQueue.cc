@@ -34,7 +34,7 @@ namespace Tomos
     {
         const std::string stable = TAssetSystem::makeStableId( p_path );
 
-        // Already registered — synthesize a Ready handle.
+        // Already registered - synthesize a Ready handle.
         if ( TGpuAsset* existing = m_assets.findByPath( p_path ) )
         {
             std::lock_guard lock( m_mutex );
@@ -238,7 +238,7 @@ namespace Tomos
                 if ( !preferredName.empty() ) job.m_package.m_name = preferredName;
 
                 // Skip GPU upload when the registry name is already taken.
-                // Same stable id → Ready with existing. Different file, same stem → fail clearly.
+                // Same stable id -> Ready with existing. Different file, same stem -> fail clearly.
                 if ( TGpuAsset* clash = m_assets.maybeGetAsset( job.m_package.m_name ) )
                 {
                     const std::string pkgId = job.m_package.m_id.empty() ? TAssetSystem::makeStableId( job.m_package.m_sourcePath ) : job.m_package.m_id;
@@ -281,7 +281,7 @@ namespace Tomos
                     continue;
                 }
 
-                // Registration only — callers instantiate() when they want a scene hierarchy.
+                // Registration only - callers instantiate() when they want a scene hierarchy.
                 TGpuAsset* raw = m_assets.registerAsset( uploaded, m_gpu, /*p_replace=*/false );
                 if ( raw == nullptr )
                 {

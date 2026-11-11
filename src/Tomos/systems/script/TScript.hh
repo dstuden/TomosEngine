@@ -8,7 +8,7 @@ namespace Tomos
     class TSceneNode;
     class TScriptSystem;
 
-    // Override typeName() for TScriptRegistry / scene JSON round-trip.
+    // Serialized by the name it was registered under (TScriptRegistry::registerType<T>).
     class TScript
     {
     public:
@@ -17,8 +17,8 @@ namespace Tomos
         TScript( const TScript& )            = delete;
         TScript& operator=( const TScript& ) = delete;
 
-        // Empty = not serialized.
-        [[nodiscard]] virtual std::string_view typeName() const { return {}; }
+        // Registered type name; empty = not serialized.
+        [[nodiscard]] virtual std::string_view typeName() const;
 
         virtual void onAttach() {}
 

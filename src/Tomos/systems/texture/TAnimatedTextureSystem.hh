@@ -11,8 +11,11 @@ namespace Tomos
     class TAnimatedTextureSystem : public TSystem
     {
     public:
-        void setScene( TScene* p_scene ) { m_scene = p_scene; }
-        void setGpu( TVkGpu* p_gpu ) { m_gpu = p_gpu; }
+        void bind( const TSystemContext& p_ctx ) override
+        {
+            m_scene = p_ctx.m_scene;
+            m_gpu   = p_ctx.m_gpu;
+        }
 
         [[nodiscard]] bool matches( const TComponent& /*p_component*/ ) const override { return false; }
 

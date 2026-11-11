@@ -62,4 +62,13 @@ namespace Tomos
         invalidateJointCache();
         return true;
     }
+
+    void TAnimatorComponent::syncSaveRefs( const TAssetSystem& p_assets )
+    {
+        if ( m_clipRef.empty() && m_clip != nullptr ) ( void ) p_assets.resolveClip( m_clip, m_clipRef );
+        for ( TAnimState& state : m_stateMachine.m_states )
+        {
+            if ( state.m_clipRef.empty() && state.m_clip != nullptr ) ( void ) p_assets.resolveClip( state.m_clip, state.m_clipRef );
+        }
+    }
 }  // namespace Tomos

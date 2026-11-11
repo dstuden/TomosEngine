@@ -29,10 +29,10 @@ namespace Tomos
     void TUiLayer::onUpdate( float p_dt )
     {
         // Overlays update after scene layers, so the UI frame spans
-        // newFrame() → render() within this same engine frame.
+        // newFrame() -> render() within this same engine frame.
         m_backend->newFrame();
         // ImGui widgets are only valid between newFrame() and render().
-        // Subclasses must build UI in onUi() — never from a scene layer.
+        // Subclasses must build UI in onUi() - never from a scene layer.
         assert( !dynamic_cast<TImGuiBackend*>( m_backend.get() ) || TImGuiBackend::withinUiFrame() );
         onUi( p_dt );
     }
@@ -40,7 +40,7 @@ namespace Tomos
     void TUiLayer::onRender()
     {
         TVkGpu* gpu = TApplication::get().gpu();
-        // startFrame() may skip (OUT_OF_DATE after fullscreen) — still close the
+        // startFrame() may skip (OUT_OF_DATE after fullscreen) - still close the
         // UI frame opened in onUpdate or the next NewFrame asserts.
         if ( gpu == nullptr || !gpu->frameOpen() )
         {
@@ -52,26 +52,27 @@ namespace Tomos
         m_backend->prepareRender( cmd );
 
         const bool tonemapToSwapchain = gpu->tonemapTargetsSwapchain();
+        const bool firstUiPass        = gpu->consumeFirstUiSwapchainPass();
+        const bool clearSwapchain     = !tonemapToSwapchain && firstUiPass;
 
         VkRenderingAttachmentInfo colorAtt{};
         colorAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         colorAtt.imageView   = gpu->currentSwapView();
         colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAtt.loadOp      = tonemapToSwapchain ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+        colorAtt.loadOp      = clearSwapchain ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         colorAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
-        if ( !tonemapToSwapchain )
+        if ( clearSwapchain )
         {
             colorAtt.clearValue.color.float32[ 0 ] = 0.12f;
             colorAtt.clearValue.color.float32[ 1 ] = 0.12f;
             colorAtt.clearValue.color.float32[ 2 ] = 0.14f;
             colorAtt.clearValue.color.float32[ 3 ] = 1.0f;
 
-            // Tonemap skipped swapchain. Acquire semaphore already waits at
-            // COLOR_ATTACHMENT_OUTPUT; srcAccess stays NONE (image was presented).
+            // Cover prior-frame / prior-pass color storeOp before discarding.
             VkImageMemoryBarrier2 barrier{};
             barrier.sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
             barrier.srcStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-            barrier.srcAccessMask    = VK_ACCESS_2_NONE;
+            barrier.srcAccessMask    = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             barrier.dstStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             barrier.dstAccessMask    = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             barrier.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;

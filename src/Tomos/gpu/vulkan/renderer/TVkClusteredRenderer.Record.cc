@@ -9,6 +9,7 @@
 #include "Tomos/gpu/vulkan/TVkMaterial.hh"
 #include "Tomos/gpu/vulkan/TVkMesh.hh"
 #include "Tomos/gpu/vulkan/TVkUtil.hh"
+#include "Tomos/util/math/TDirShadow.hh"
 #include "Tomos/util/math/TFrustum.hh"
 #include "Tomos/util/math/TPointShadow.hh"
 #include "Tomos/util/memory/TArenaAllocator.hh"
@@ -22,6 +23,7 @@ namespace Tomos
         TOMOS_PROFILE_SCOPE( "GPU.Record" );
 
         TFrameResources& frame = m_frames[ p_frameIndex ];
+        m_textureTable.beginFrame();
 
 #if TOMOS_DEBUG
         m_tsFrameIndex = p_frameIndex;
@@ -48,6 +50,7 @@ namespace Tomos
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, p_frameIndex, ParticleSim );
 
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, p_frameIndex, ParticleDraw );
+        // Last scene pass: also resolves MSAA, so it always runs.
         recordParticlePass( p_cmd, p_frameIndex, p_state, frame );
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, p_frameIndex, ParticleDraw );
 
@@ -73,9 +76,28 @@ namespace Tomos
 
     void TVkClusteredRenderer::recordShadowPasses( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame )
     {
-        const uint32_t fi     = p_frameIndex % g_kFramesInFlight;
-        TVkImage&      shadows = m_shadowMaps[ fi ];
+        bool anyShadow = false;
+        for ( const TLightData& light : p_state.m_lights )
+        {
+            if ( light.m_shadowMap >= 0 )
+            {
+                anyShadow = true;
+                break;
+            }
+        }
+
+        const uint32_t fi         = p_frameIndex % g_kFramesInFlight;
+        TVkImage&      shadows    = m_shadowMaps[ fi ];
         auto&          layerViews = m_shadowLayerViews[ fi ];
+
+        // Lit shaders always bind the shadow array, so it must be in the read layout even when unused.
+        if ( !anyShadow )
+        {
+            VkUtil::imageBarrier( p_cmd, shadows.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, g_kMaxShadowMaps );
+            return;
+        }
 
         VkUtil::imageBarrier( p_cmd, shadows.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
@@ -91,39 +113,48 @@ namespace Tomos
         VkRect2D scissor{};
         scissor.extent = { g_kShadowMapSize, g_kShadowMapSize };
 
-        auto drawCasters = [ & ]( const glm::mat4& p_lightVP )
+        auto drawCasters = [ & ]( const glm::mat4& p_lightVP, const TLightData& p_light )
         {
+            // Cull casters to this layer's light frustum.
+            glm::vec4 planes[ 6 ];
+            extractFrustumPlanes( p_lightVP, planes );
+
             vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
             vkCmdPushConstants( p_cmd, m_shadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( glm::mat4 ), &p_lightVP );
             // Shadows stay double-sided to avoid holes in thin foliage / two-sided props.
             vkCmdSetCullMode( p_cmd, VK_CULL_MODE_NONE );
 
+            int            lastSkinned = -1;
+            const TVkMesh* lastMesh    = nullptr;
             for ( const TDrawCall& dc : p_state.m_drawCalls )
             {
                 if ( !dc.m_castShadow ) continue;
                 if ( dc.m_mesh == nullptr || dc.m_mesh->m_position == nullptr ) continue;
+                if ( dc.m_bounds.valid() && !aabbIntersectsFrustum( dc.m_bounds, planes ) ) continue;
                 if ( dc.m_mesh->m_drawCount == 0 || dc.m_instanceCount == 0 ) continue;
 
                 const bool skinned = dc.m_skinned && dc.m_mesh->m_joints && dc.m_mesh->m_weights;
-                vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skinned ? m_skinnedShadowPipeline : m_shadowPipeline );
-
-                if ( skinned )
+                if ( static_cast<int>( skinned ) != lastSkinned )
                 {
-                    const VkBuffer     bufs[]    = { dc.m_mesh->m_position->handle(), dc.m_mesh->m_joints->handle(), dc.m_mesh->m_weights->handle() };
-                    const VkDeviceSize offsets[] = { 0, 0, 0 };
-                    vkCmdBindVertexBuffers( p_cmd, 0, 3, bufs, offsets );
+                    lastSkinned = static_cast<int>( skinned );
+                    lastMesh    = nullptr;  // vertex layout differs
+                    vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skinned ? m_skinnedShadowPipeline : m_shadowPipeline );
                 }
-                else
+
+                const bool meshBound = dc.m_mesh == lastMesh;
+                lastMesh             = dc.m_mesh;
+                if ( !meshBound )
                 {
-                    const VkBuffer     posBuf = dc.m_mesh->m_position->handle();
-                    const VkDeviceSize offset = 0;
-                    vkCmdBindVertexBuffers( p_cmd, 0, 1, &posBuf, &offset );
+                    const VkBuffer     bufs[]       = { dc.m_mesh->m_position->handle(), skinned ? dc.m_mesh->m_joints->handle() : VK_NULL_HANDLE,
+                                                        skinned ? dc.m_mesh->m_weights->handle() : VK_NULL_HANDLE };
+                    const VkDeviceSize offsets[ 3 ] = {};
+                    vkCmdBindVertexBuffers( p_cmd, 0, skinned ? 3u : 1u, bufs, offsets );
                 }
 
                 if ( dc.m_mesh->isIndexed() )
                 {
                     const VkIndexType indexType = dc.m_mesh->m_is16BitIndex ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-                    vkCmdBindIndexBuffer( p_cmd, dc.m_mesh->m_index->handle(), 0, indexType );
+                    if ( !meshBound ) vkCmdBindIndexBuffer( p_cmd, dc.m_mesh->m_index->handle(), 0, indexType );
                     vkCmdDrawIndexed( p_cmd, dc.m_mesh->m_drawCount, dc.m_instanceCount, 0, 0, dc.m_instanceOffset );
                 }
                 else
@@ -131,9 +162,28 @@ namespace Tomos
                     vkCmdDraw( p_cmd, dc.m_mesh->m_drawCount, dc.m_instanceCount, 0, dc.m_instanceOffset );
                 }
             }
+
+            // Sprite casters: directional lights push their direction, point/spot their position.
+            if ( !p_state.m_shadowSpriteBatches.empty() )
+            {
+                struct
+                {
+                    glm::mat4 m_lightVP;
+                    glm::vec4 m_light;
+                } push{ p_lightVP, p_light.m_type == 1u ? glm::vec4( p_light.m_direction, 0.0f ) : glm::vec4( p_light.m_position, 1.0f ) };
+
+                vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowSpritePipeline );
+                vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowSpritePipeLayout, 0, 1, &p_frame.m_spriteSet, 0, nullptr );
+                vkCmdPushConstants( p_cmd, m_shadowSpritePipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( push ), &push );
+
+                const VkDescriptorSet texTable = m_textureTable.set();
+                vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowSpritePipeLayout, 1, 1, &texTable, 0, nullptr );
+                for ( const TSpriteBatch& batch : p_state.m_shadowSpriteBatches )
+                    vkCmdDraw( p_cmd, 12, batch.m_count, 0, batch.m_offset );  // card + contact disc
+            }
         };
 
-        auto renderLayer = [ & ]( int32_t p_layer, const glm::mat4& p_lightVP )
+        auto renderLayer = [ & ]( int32_t p_layer, const glm::mat4& p_lightVP, const TLightData& p_light )
         {
             if ( p_layer < 0 || p_layer >= static_cast<int32_t>( g_kMaxShadowMaps ) ) return;
 
@@ -154,7 +204,7 @@ namespace Tomos
             vkCmdBeginRendering( p_cmd, &rendering );
             vkCmdSetViewport( p_cmd, 0, 1, &viewport );
             vkCmdSetScissor( p_cmd, 0, 1, &scissor );
-            drawCasters( p_lightVP );
+            drawCasters( p_lightVP, p_light );
             vkCmdEndRendering( p_cmd );
         };
 
@@ -162,17 +212,22 @@ namespace Tomos
         {
             if ( light.m_shadowMap < 0 ) continue;
 
-            if ( light.m_type == 0 )  // point — six cubemap faces into consecutive layers
+            if ( light.m_type == 0 )  // point: 6 cube faces
             {
                 for ( uint32_t face = 0; face < g_kPointShadowFaces; ++face )
                 {
                     const glm::mat4 faceVP = pointShadowFaceVP( light.m_position, light.m_maxRange, face );
-                    renderLayer( light.m_shadowMap + static_cast<int32_t>( face ), faceVP );
+                    renderLayer( light.m_shadowMap + static_cast<int32_t>( face ), faceVP, light );
                 }
             }
-            else
+            else if ( light.m_cascadeCount > 1 )  // directional CSM
             {
-                renderLayer( light.m_shadowMap, light.m_vp );
+                const int32_t cascades = glm::clamp( light.m_cascadeCount, 1, static_cast<int32_t>( g_kDirShadowCascades ) );
+                for ( int32_t i = 0; i < cascades; ++i ) renderLayer( light.m_shadowMap + i, light.m_cascadeVP[ static_cast<size_t>( i ) ], light );
+            }
+            else  // spot
+            {
+                renderLayer( light.m_shadowMap, light.m_cascadeVP[ 0 ], light );
             }
         }
 
@@ -201,8 +256,9 @@ namespace Tomos
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, m_tsFrameIndex, ForwardOpaque );
 
         const VkExtent2D extent = m_renderExtent;
-        TVkImage&        hdrA   = m_hdrA[ p_frameIndex % g_kFramesInFlight ];
-        TVkImage&        depth  = m_depth[ p_frameIndex % g_kFramesInFlight ];
+        const uint32_t   slot   = p_frameIndex % g_kFramesInFlight;
+        TVkImage&        color  = msaaEnabled() ? m_hdrMsaa[ slot ] : m_hdrA[ slot ];
+        TVkImage&        depth  = msaaEnabled() ? m_depthMsaa[ slot ] : m_depth[ slot ];
 
         VkImageMemoryBarrier2 discardBarriers[ 2 ]{};
         discardBarriers[ 0 ].sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -212,7 +268,7 @@ namespace Tomos
         discardBarriers[ 0 ].dstAccessMask                   = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
         discardBarriers[ 0 ].oldLayout                       = VK_IMAGE_LAYOUT_UNDEFINED;
         discardBarriers[ 0 ].newLayout                       = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        discardBarriers[ 0 ].image                           = hdrA.handle();
+        discardBarriers[ 0 ].image                           = color.handle();
         discardBarriers[ 0 ].subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
         discardBarriers[ 0 ].subresourceRange.levelCount     = 1;
         discardBarriers[ 0 ].subresourceRange.layerCount     = 1;
@@ -233,7 +289,7 @@ namespace Tomos
 
         VkRenderingAttachmentInfo colorAtt{};
         colorAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAtt.imageView   = hdrA.view();
+        colorAtt.imageView   = color.view();
         colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colorAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
         colorAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
@@ -269,6 +325,18 @@ namespace Tomos
         vkCmdSetScissor( p_cmd, 0, 1, &scissor );
 
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
+        const VkDescriptorSet textureTable = m_textureTable.set();
+        vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 2, 1, &textureTable, 0, nullptr );
+
+        // Last-bound state; draws are sorted by technique/material/mesh, so most binds repeat.
+        struct
+        {
+            VkPipeline      m_pipeline = VK_NULL_HANDLE;
+            VkCullModeFlags m_cull     = VK_CULL_MODE_FLAG_BITS_MAX_ENUM;
+            VkDescriptorSet m_material = VK_NULL_HANDLE;
+            const TVkMesh*  m_mesh     = nullptr;
+            bool            m_skinned  = false;
+        } bound;
 
         auto drawMesh = [ & ]( const TDrawCall& p_dc, bool p_blend )
         {
@@ -285,34 +353,49 @@ namespace Tomos
             if ( techIdx >= m_meshTechniques.size() ) return;
             const VkPipeline pipe = m_meshTechniques[ techIdx ].pick( p_blend, skinned );
             if ( pipe == VK_NULL_HANDLE ) return;
-            vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe );
+            if ( pipe != bound.m_pipeline )
+            {
+                vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe );
+                bound.m_pipeline = pipe;
+            }
 
             // Single-sided materials cull back faces; double-sided draw both
             // (forward.frag still flips normals toward the camera for those).
-            vkCmdSetCullMode( p_cmd, p_dc.m_material->doubleSided() ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT );
+            const VkCullModeFlags cull = p_dc.m_material->doubleSided() ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+            if ( cull != bound.m_cull )
+            {
+                vkCmdSetCullMode( p_cmd, cull );
+                bound.m_cull = cull;
+            }
 
             const VkDescriptorSet matSet = p_dc.m_material->descriptorSet( p_frameIndex );
-            vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 1, 1, &matSet, 0, nullptr );
-
-            if ( skinned )
+            if ( matSet != bound.m_material )
             {
-                const VkBuffer     vertexBufs[] = { p_dc.m_mesh->m_position->handle(), p_dc.m_mesh->m_texCoord->handle(), p_dc.m_mesh->m_normal->handle(),
-                                                    p_dc.m_mesh->m_tangent->handle(),  p_dc.m_mesh->m_joints->handle(),   p_dc.m_mesh->m_weights->handle() };
-                const VkDeviceSize offsets[]    = { 0, 0, 0, 0, 0, 0 };
-                vkCmdBindVertexBuffers( p_cmd, 0, 6, vertexBufs, offsets );
+                vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 1, 1, &matSet, 0, nullptr );
+                bound.m_material = matSet;
             }
-            else
+
+            const bool meshBound = p_dc.m_mesh == bound.m_mesh && skinned == bound.m_skinned;
+            bound.m_mesh         = p_dc.m_mesh;
+            bound.m_skinned      = skinned;
+
+            if ( !meshBound )
             {
-                const VkBuffer     vertexBufs[] = { p_dc.m_mesh->m_position->handle(), p_dc.m_mesh->m_texCoord->handle(), p_dc.m_mesh->m_normal->handle(),
-                                                    p_dc.m_mesh->m_tangent->handle() };
-                const VkDeviceSize offsets[]    = { 0, 0, 0, 0 };
-                vkCmdBindVertexBuffers( p_cmd, 0, 4, vertexBufs, offsets );
+                const TVkMesh&     m            = *p_dc.m_mesh;
+                const VkBuffer     vertexBufs[] = { m.m_position->handle(),
+                                                    m.m_texCoord->handle(),
+                                                    m.m_normal->handle(),
+                                                    m.m_tangent->handle(),
+                                                    skinned ? m.m_joints->handle() : VK_NULL_HANDLE,
+                                                    skinned ? m.m_weights->handle() : VK_NULL_HANDLE };
+                const VkDeviceSize offsets[ 6 ] = {};
+                vkCmdBindVertexBuffers( p_cmd, 0, skinned ? 6u : 4u, vertexBufs, offsets );
             }
 
             if ( p_dc.m_mesh->isIndexed() )
             {
                 const VkIndexType indexType = p_dc.m_mesh->m_is16BitIndex ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-                vkCmdBindIndexBuffer( p_cmd, p_dc.m_mesh->m_index->handle(), 0, indexType );
+                if ( !meshBound ) vkCmdBindIndexBuffer( p_cmd, p_dc.m_mesh->m_index->handle(), 0, indexType );
                 vkCmdDrawIndexed( p_cmd, p_dc.m_mesh->m_drawCount, p_dc.m_instanceCount, 0, 0, p_dc.m_instanceOffset );
             }
             else
@@ -329,6 +412,8 @@ namespace Tomos
 
         recordSprites( p_cmd, p_state, p_frame, false );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
+        vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 2, 1, &textureTable, 0, nullptr );
+        bound = {};  // the sprite pass changed the bound state
 
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, m_tsFrameIndex, ForwardOpaque );
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, m_tsFrameIndex, ForwardBlend );
@@ -351,11 +436,10 @@ namespace Tomos
 
             const TInstanceData& inst = p_state.m_instances[ dc.m_instanceOffset ];
             float                distSq;
-            if ( dc.m_mesh != nullptr && dc.m_mesh->m_aabb.valid() )
+            if ( dc.m_bounds.valid() )  // blend draws are single-instance, so this is its own box
             {
-                const TAABB worldAabb = dc.m_mesh->m_aabb.transformed( inst.m_transform );
-                distSq                = 0.0f;
-                for ( const glm::vec3& c : worldAabb.corners() )
+                distSq = 0.0f;
+                for ( const glm::vec3& c : dc.m_bounds.corners() )
                 {
                     const glm::vec3 d = c - camPos;
                     distSq            = glm::max( distSq, glm::dot( d, d ) );
@@ -392,9 +476,12 @@ namespace Tomos
                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT );
 
-        VkUtil::imageBarrier( p_cmd, depth.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                              VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                              VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_ASPECT_DEPTH_BIT );
+        // 1x depth was written by the MSAA resolve or, without MSAA, by the depth store.
+        const VkPipelineStageFlags2 depthSrcStage =
+                msaaEnabled() ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        const VkAccessFlags2 depthSrcAccess = msaaEnabled() ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VkUtil::imageBarrier( p_cmd, depth.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthSrcStage,
+                              depthSrcAccess, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_ASPECT_DEPTH_BIT );
 
         const TRenderDestination dest = m_gpu.resolvedRenderDestination();
 
@@ -407,6 +494,7 @@ namespace Tomos
         ctx.m_near         = p_state.m_near;
         ctx.m_far          = p_state.m_far;
         ctx.m_dt           = p_state.m_dt;
+        ctx.m_grade        = p_state.m_grade ? &*p_state.m_grade : nullptr;
         ctx.m_proj         = p_state.m_proj;
         ctx.m_projInv      = p_state.m_projInv;
         ctx.m_view         = p_state.m_view;
@@ -438,17 +526,11 @@ namespace Tomos
 
         vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p_blend ? m_spriteBlendPipeline : m_spriteCutoutPipeline );
         vkCmdSetCullMode( p_cmd, VK_CULL_MODE_NONE );
-        vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_spritePipeLayout, 0, 1, &p_frame.m_spriteSet, 0, nullptr );
+        const VkDescriptorSet sets[] = { p_frame.m_sceneSet, m_textureTable.set(), p_frame.m_spriteSet };
+        vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_spritePipeLayout, 0, 3, sets, 0, nullptr );
 
         for ( const TSpriteBatch& batch : p_state.m_spriteBatches )
-        {
-            if ( batch.m_blend != p_blend || batch.m_count == 0 ) continue;
-
-            const VkDescriptorSet texSet = spriteTextureSet( batch.m_texture );
-            vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_spritePipeLayout, 1, 1, &texSet, 0, nullptr );
-
-            vkCmdDraw( p_cmd, 6, batch.m_count, 0, batch.m_offset );
-        }
+            if ( batch.m_blend == p_blend && batch.m_count > 0 ) vkCmdDraw( p_cmd, 6, batch.m_count, 0, batch.m_offset );
     }
 
     void TVkClusteredRenderer::recordParticleSim( VkCommandBuffer p_cmd, uint32_t p_frameIndex, TFrameResources& p_frame, uint32_t p_emitterCount )
@@ -471,7 +553,7 @@ namespace Tomos
         copyBuf( prev.m_freeListBuf, p_frame.m_freeListBuf );
         copyBuf( prev.m_particleCounters, p_frame.m_particleCounters );
 
-        // Sync2: COPY and CLEAR are separate stages — fill after copy is WAW without this.
+        // Sync2: COPY and CLEAR are separate stages - fill after copy is WAW without this.
         VkUtil::memoryBarrier( p_cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_CLEAR_BIT,
                                VK_ACCESS_2_TRANSFER_WRITE_BIT );
 
@@ -508,10 +590,13 @@ namespace Tomos
     void TVkClusteredRenderer::recordParticlePass( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame )
     {
         const VkExtent2D extent = m_renderExtent;
-        TVkImage&        hdrA   = m_hdrA[ p_frameIndex % g_kFramesInFlight ];
-        TVkImage&        depth  = m_depth[ p_frameIndex % g_kFramesInFlight ];
+        const uint32_t   slot    = p_frameIndex % g_kFramesInFlight;
+        TVkImage&        color   = msaaEnabled() ? m_hdrMsaa[ slot ] : m_hdrA[ slot ];
+        TVkImage&        depth   = msaaEnabled() ? m_depthMsaa[ slot ] : m_depth[ slot ];
+        TVkImage&        hdrA    = m_hdrA[ slot ];
+        TVkImage&        depth1x = m_depth[ slot ];
 
-        VkUtil::imageBarrier( p_cmd, hdrA.handle(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VkUtil::imageBarrier( p_cmd, color.handle(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT );
         VkUtil::imageBarrier( p_cmd, depth.handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
@@ -519,19 +604,41 @@ namespace Tomos
                               VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_ASPECT_DEPTH_BIT );
 
+        if ( msaaEnabled() )
+        {
+            // Color and depth resolves both write at COLOR_ATTACHMENT_OUTPUT.
+            VkUtil::imageBarrier( p_cmd, hdrA.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE,
+                                  VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT );
+            VkUtil::imageBarrier( p_cmd, depth1x.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE,
+                                  VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                                  VK_IMAGE_ASPECT_DEPTH_BIT );
+        }
+
         VkRenderingAttachmentInfo colorAtt{};
         colorAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAtt.imageView   = hdrA.view();
+        colorAtt.imageView   = color.view();
         colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colorAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
-        colorAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+        colorAtt.storeOp     = msaaEnabled() ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        if ( msaaEnabled() )
+        {
+            colorAtt.resolveMode        = VK_RESOLVE_MODE_AVERAGE_BIT;
+            colorAtt.resolveImageView   = hdrA.view();
+            colorAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
 
         VkRenderingAttachmentInfo depthAtt{};
         depthAtt.sType       = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         depthAtt.imageView   = depth.view();
         depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depthAtt.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
-        depthAtt.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+        depthAtt.storeOp     = msaaEnabled() ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        if ( msaaEnabled() )
+        {
+            depthAtt.resolveMode        = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+            depthAtt.resolveImageView   = depth1x.view();
+            depthAtt.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        }
 
         VkRenderingInfo rendering{};
         rendering.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;
@@ -576,6 +683,7 @@ namespace Tomos
     void TVkClusteredRenderer::forgetTexture( const TVkImage* p_image )
     {
         if ( p_image == nullptr || !p_image->valid() ) return;
+        m_textureTable.release( p_image );
 
         const TSpriteTexKey key{ p_image->view(), p_image->sampler() };
         const auto          it = m_spriteTexSets.find( key );

@@ -12,6 +12,7 @@ namespace Tomos
         Point,
         Directional,
         Spot,
+        Ambient,  // uniform fill: color x intensity added to every lit surface; position/range/shadow ignored
     };
 
     class TOMOS_ANN( Reflect::ComponentMeta{ "light", "Light" } ) TLightComponent : public TComponent

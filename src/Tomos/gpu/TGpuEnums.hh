@@ -14,7 +14,7 @@ namespace Tomos
         Uniform  = 1 << 4,
         Storage  = 1 << 5,
         Indirect = 1 << 6,
-        // Host-visible upload scratch — persistently mapped for the staging ring.
+        // Host-visible upload scratch - persistently mapped for the staging ring.
         Staging  = 1 << 7,
         // Opt-in host-visible + persistently mapped (CPU memcpy Storage SSBOs).
         // Plain Storage is device-local; combine with HostVisible when CPU writes.

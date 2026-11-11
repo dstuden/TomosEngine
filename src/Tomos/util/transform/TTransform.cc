@@ -33,6 +33,7 @@ namespace Tomos
         m_globMat     = p_parent.m_globMat * m_localMat;
         m_globInvMat  = m_localInvMat * p_parent.m_globInvMat;
         m_globalDirty = false;
+        ++m_globalVersion;
         return true;
     }
 

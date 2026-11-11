@@ -18,6 +18,7 @@
 #include "Tomos/systems/asset/TAssetSystem.hh"
 #include "Tomos/systems/camera/TCameraSystem.hh"
 #include "Tomos/util/logger/TLogger.hh"
+#include "Tomos/util/math/TDirShadow.hh"
 #include "Tomos/util/math/TFrustum.hh"
 #include "Tomos/util/memory/TArenaAllocator.hh"
 #include "Tomos/util/memory/TFrameAllocator.hh"
@@ -37,14 +38,23 @@ namespace Tomos
             bool               m_visible    = true;
             bool               m_blend      = false;
             bool               m_skinned    = false;
+            bool               m_doubleSided = false;
+            int                m_technique   = -1;
+            TAABB              m_bounds      = TAABB::invalid();
         };
 
-        // Opaque/mask batch key.  Blend draws stay one-instance so the forward
-        // pass can sort them back-to-front individually.
+        // Opaque batch key, ordered to minimise pipeline/material/mesh changes. Blend draws stay
+        // single-instance so they can be sorted back-to-front.
         auto batchKey( const TPendingDraw& p_d )
         {
-            return std::tuple{ p_d.m_blend, reinterpret_cast<uintptr_t>( p_d.m_mesh ), reinterpret_cast<uintptr_t>( p_d.m_material ), p_d.m_castShadow,
-                               p_d.m_visible, p_d.m_skinned };
+            return std::tuple{ p_d.m_blend,
+                               p_d.m_technique,
+                               p_d.m_skinned,
+                               p_d.m_doubleSided,
+                               reinterpret_cast<uintptr_t>( p_d.m_material ),
+                               reinterpret_cast<uintptr_t>( p_d.m_mesh ),
+                               p_d.m_castShadow,
+                               p_d.m_visible };
         }
 
         float maxScaleOf( const glm::mat4& p_m )
@@ -67,7 +77,7 @@ namespace Tomos
             p_sk.m_cullRadius = radius;
         }
 
-        // Skinned verts are joint-world; bind AABB × mesh-node pops when the
+        // Skinned verts are joint-world; bind AABB x mesh-node pops when the
         // skeleton root diverges. Used when lateUpdate has not warmed the cache.
         void refreshSkinnedCullSphere( const TSkinnedMeshComponent& p_sk, const TSceneNode& p_node )
         {
@@ -93,11 +103,11 @@ namespace Tomos
             storeSkinnedCullSphere( p_sk, p_node, maxDistSq );
         }
 
-        bool staticMeshIntersectsFrustum( const TMeshComponent& p_mc, const TSceneNode& p_node, const glm::vec4 p_planes[ 6 ] )
+        // Can an off-screen caster still shade the shadow range? p_bounds may be invalid.
+        bool meshWithinShadowReach( const TAABB& p_bounds, const TSceneNode& p_node, const glm::vec3& p_cameraPos, float p_cameraFar )
         {
-            if ( p_mc.m_mesh == nullptr || !p_mc.m_mesh->m_aabb.valid() ) return true;
-            const TAABB worldAabb = p_mc.m_mesh->m_aabb.transformed( p_node.m_transform.getGlobalMatrix() );
-            return aabbIntersectsFrustum( worldAabb, p_planes );
+            if ( !p_bounds.valid() ) return withinShadowReach( p_cameraPos, glm::vec3( p_node.m_transform.getGlobalMatrix()[ 3 ] ), 0.0f, 0.0f, p_cameraFar );
+            return withinShadowReach( p_cameraPos, p_bounds.center(), 0.5f * glm::length( p_bounds.m_max - p_bounds.m_min ), 0.0f, p_cameraFar );
         }
     }  // namespace
 
@@ -149,7 +159,8 @@ namespace Tomos
                     TCameraComponent* cam     = camSys->activeCamera();
                     if ( camNode != nullptr && cam != nullptr && m_gpu != nullptr )
                     {
-                        const glm::mat4 viewProj = cam->projMatrix( m_gpu->renderAspectRatio() ) * camNode->m_transform.getGlobalInvMatrix();
+                        // scripts may move the camera in lateUpdate
+                        const glm::mat4 viewProj = cam->projMatrix( m_gpu->renderAspectRatio() ) * glm::inverse( camNode->worldMatrix() );
                         extractFrustumPlanes( viewProj, planes );
                         haveFrustum = true;
                     }
@@ -162,7 +173,7 @@ namespace Tomos
             const auto  ownerIt = m_meshes.find( sk );
             TSceneNode* owner   = ownerIt != m_meshes.end() ? ownerIt->second : nullptr;
 
-            // Prior-frame sphere — O(1) early-out; no joint walk just to skip work.
+            // Prior-frame sphere - O(1) early-out; no joint walk just to skip work.
             if ( haveFrustum && !sk->m_castShadow && owner != nullptr && sk->m_cullRadius >= 0.0f &&
                  !sphereIntersectsFrustum( sk->m_cullCenter, sk->m_cullRadius, planes ) )
                 continue;
@@ -216,8 +227,16 @@ namespace Tomos
         const TResourceGeneration assetGen = ( m_assets != nullptr ) ? m_assets->generation() : m_overrideAssetGen;
         if ( bagGen == m_overrideBagGen && assetGen == m_overrideAssetGen ) return;
 
-        // Drop material clones keyed by (possibly retired) base/override image pointers.
-        // Null component override borrows on bag bump (images already retired — no releaseTexture).
+        // First observe: adopt current generations without wiping live borrows.
+        if ( m_overrideBagGen == 0 && m_overrideAssetGen == 0 )
+        {
+            m_overrideBagGen   = bagGen;
+            m_overrideAssetGen = assetGen;
+            return;
+        }
+
+        // Bag bump: drop material clones and override borrows (images already retired), then
+        // re-resolve from path refs.
         if ( bagGen != m_overrideBagGen )
         {
             for ( const auto& [ mc, node ] : m_meshes )
@@ -225,6 +244,7 @@ namespace Tomos
                 ( void ) node;
                 mc->m_baseOverrideImage     = nullptr;
                 mc->m_emissionOverrideImage = nullptr;
+                if ( m_gpu != nullptr && m_scene != nullptr ) mc->rebindOverrides( m_scene->resources(), *m_gpu );
             }
         }
         clearOverrideMaterials();
@@ -245,7 +265,7 @@ namespace Tomos
         if ( gpu == nullptr ) return p_mc.m_material;
 
         TVkMaterialDesc    desc = p_mc.m_material->makeDesc( p_mc.m_baseOverrideImage, p_mc.m_emissionOverrideImage );
-        auto               mat  = std::make_unique<TVkMaterial>( gpu->device(), gpu->physDevice(), gpu->descPool(), gpu->layouts().m_material, desc );
+        auto               mat  = gpu->createMaterial( desc );
         const TVkMaterial* raw  = mat.get();
         m_overrideMaterials.emplace( key, std::move( mat ) );
         return raw;
@@ -255,7 +275,7 @@ namespace Tomos
     {
         TOMOS_HEAP_PROBE( "mesh.populate" );
 
-        // Once per frame — not per mesh. Drops clones whose base/override pointers died.
+        // Once per frame - not per mesh. Drops clones whose base/override pointers died.
         syncOverrideCache();
 
         p_state.m_drawCalls.clear();
@@ -266,6 +286,7 @@ namespace Tomos
 
         glm::vec4 planes[ 6 ];
         extractFrustumPlanes( p_state.m_viewProj, planes );
+        const glm::vec3 cameraPos = glm::vec3( p_state.m_viewInv[ 3 ] );
 
         TArena&                    arena = TFrameAllocator::get().arena();
         TArenaVector<TPendingDraw> pending{ TArenaAllocator<TPendingDraw>( arena ) };
@@ -291,26 +312,32 @@ namespace Tomos
 
             const glm::mat4& world = node->m_transform.getGlobalMatrix();
 
-            // One RTTI lookup per mesh — feeds cull path and bone upload.
+            // One RTTI lookup per mesh - feeds cull path and bone upload.
             const auto* sk = dynamic_cast<const TSkinnedMeshComponent*>( mc );
 
-            bool visible = true;
+            bool  visible = true;
+            TAABB bounds  = TAABB::invalid();
             if ( sk != nullptr )
             {
                 // Prefer sphere left by lateUpdate (same-frame in sim and edit).
                 // Refresh only when unknown (first frame / never warmed).
                 if ( sk->m_cullRadius < 0.0f ) refreshSkinnedCullSphere( *sk, *node );
-                visible = sk->m_cullRadius < 0.0f || sphereIntersectsFrustum( sk->m_cullCenter, sk->m_cullRadius, planes );
+                if ( sk->m_cullRadius >= 0.0f )
+                {
+                    bounds  = { sk->m_cullCenter - glm::vec3( sk->m_cullRadius ), sk->m_cullCenter + glm::vec3( sk->m_cullRadius ) };
+                    visible = sphereIntersectsFrustum( sk->m_cullCenter, sk->m_cullRadius, planes );
+                }
             }
-            else
+            else if ( mc->m_mesh->m_aabb.valid() )
             {
-                visible = staticMeshIntersectsFrustum( *mc, *node, planes );
+                bounds  = mc->m_mesh->m_aabb.transformed( world );
+                visible = aabbIntersectsFrustum( bounds, planes );
             }
 
             if ( !visible )
             {
                 ++p_state.m_meshesCulled;
-                if ( !mc->m_castShadow ) continue;
+                if ( !mc->m_castShadow || !meshWithinShadowReach( bounds, *node, cameraPos, p_state.m_far ) ) continue;
             }
 
             TPendingDraw item{};
@@ -319,6 +346,9 @@ namespace Tomos
             item.m_castShadow = mc->m_castShadow;
             item.m_visible    = visible;
             item.m_blend      = ( material->alphaMode() == TMatAlpha::Blend );
+            item.m_bounds      = bounds;
+            item.m_technique   = static_cast<int>( material->technique() );
+            item.m_doubleSided = material->doubleSided();
 
             item.m_instance.m_transform    = world;
             item.m_instance.m_invTransform = node->m_transform.getGlobalInvMatrix();
@@ -350,7 +380,7 @@ namespace Tomos
 
         std::sort( pending.begin(), pending.end(), []( const TPendingDraw& p_a, const TPendingDraw& p_b ) { return batchKey( p_a ) < batchKey( p_b ); } );
 
-        auto flush = [ & ]( uint32_t p_offset, uint32_t p_count, const TPendingDraw& p_proto )
+        auto flush = [ & ]( uint32_t p_offset, uint32_t p_count, const TPendingDraw& p_proto, const TAABB& p_bounds )
         {
             if ( p_count == 0 ) return;
             TDrawCall dc{};
@@ -361,13 +391,26 @@ namespace Tomos
             dc.m_castShadow     = p_proto.m_castShadow;
             dc.m_visible        = p_proto.m_visible;
             dc.m_skinned        = p_proto.m_skinned;
+            dc.m_bounds         = p_bounds;
             p_state.m_drawCalls.push_back( dc );
         };
 
         uint32_t     runOffset = 0;
         uint32_t     runCount  = 0;
         TPendingDraw runProto{};
-        bool         haveRun = false;
+        TAABB        runBounds      = TAABB::invalid();
+        bool         haveRun        = false;
+        bool         runBoundsKnown = true;  // false once any instance has unknown bounds
+
+        auto runBoundsOrInvalid = [ & ] { return runBoundsKnown ? runBounds : TAABB::invalid(); };
+        auto startRun           = [ & ]( uint32_t p_offset, const TPendingDraw& p_item )
+        {
+            runOffset      = p_offset;
+            runCount       = 1;
+            runProto       = p_item;
+            runBounds      = p_item.m_bounds;
+            runBoundsKnown = p_item.m_bounds.valid();
+        };
 
         for ( const TPendingDraw& item : pending )
         {
@@ -380,43 +423,41 @@ namespace Tomos
             const auto instIndex = static_cast<uint32_t>( p_state.m_instances.size() );
             p_state.m_instances.push_back( item.m_instance );
 
-            // Blend: never merge — transparent pass sorts per draw.
+            // Blend: never merge - transparent pass sorts per draw.
             if ( item.m_blend )
             {
                 if ( haveRun )
                 {
-                    flush( runOffset, runCount, runProto );
+                    flush( runOffset, runCount, runProto, runBoundsOrInvalid() );
                     haveRun  = false;
                     runCount = 0;
                 }
-                flush( instIndex, 1, item );
+                flush( instIndex, 1, item, item.m_bounds );
                 continue;
             }
 
             if ( !haveRun )
             {
-                haveRun   = true;
-                runOffset = instIndex;
-                runCount  = 1;
-                runProto  = item;
+                haveRun = true;
+                startRun( instIndex, item );
                 continue;
             }
 
             if ( batchKey( item ) == batchKey( runProto ) && instIndex == runOffset + runCount )
             {
                 ++runCount;
+                runBounds.expand( item.m_bounds );
+                runBoundsKnown = runBoundsKnown && item.m_bounds.valid();
                 continue;
             }
 
-            flush( runOffset, runCount, runProto );
-            runOffset = instIndex;
-            runCount  = 1;
-            runProto  = item;
+            flush( runOffset, runCount, runProto, runBoundsOrInvalid() );
+            startRun( instIndex, item );
         }
 
-        if ( haveRun ) flush( runOffset, runCount, runProto );
+        if ( haveRun ) flush( runOffset, runCount, runProto, runBoundsOrInvalid() );
 
-        if ( truncatedInstances ) TLOG_WARN() << "[TMeshSystem] Instance cap reached (" << g_kMaxInstances << ") — dropping remaining meshes";
-        if ( truncatedBones ) TLOG_WARN() << "[TMeshSystem] Bone palette full (" << g_kMaxBonesPerFrame << ") — skinned meshes drawn without bones";
+        if ( truncatedInstances ) TLOG_WARN() << "[TMeshSystem] Instance cap reached (" << g_kMaxInstances << ") - dropping remaining meshes";
+        if ( truncatedBones ) TLOG_WARN() << "[TMeshSystem] Bone palette full (" << g_kMaxBonesPerFrame << ") - skinned meshes drawn without bones";
     }
 }  // namespace Tomos

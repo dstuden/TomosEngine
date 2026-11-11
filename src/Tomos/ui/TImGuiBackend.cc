@@ -8,13 +8,14 @@
 #include <imgui.h>
 #include <stdexcept>
 
+#include "Tomos/core/app/TApplication.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 
 namespace Tomos
 {
     bool TImGuiBackend::g_sWithinUiFrame = false;
 
-    void TImGuiBackend::assertWithinUiFrame() { assert( g_sWithinUiFrame && "ImGui only between TUiLayer newFrame() and render() — use onUi()" ); }
+    void TImGuiBackend::assertWithinUiFrame() { assert( g_sWithinUiFrame && "ImGui only between TUiLayer newFrame() and render() - use onUi()" ); }
 
     void TImGuiBackend::init( TVkGpu& p_gpu, GLFWwindow* p_window )
     {
@@ -71,7 +72,7 @@ namespace Tomos
 
         if ( m_gpu ) m_gpu->setSwapchainRebuildHook( {} );
 
-        // Caller must already have waitIdle'd — font atlas / pipelines are destroyed here.
+        // Caller must already have waitIdle'd - font atlas / pipelines are destroyed here.
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
@@ -87,7 +88,7 @@ namespace Tomos
         if ( !m_initialized ) return;
 
         // Cursor-disabled (fly-cam) still feeds a virtual mouse position into
-        // GLFW — without this, ImGui keeps hovering / clicking under the look.
+        // GLFW - without this, ImGui keeps hovering / clicking under the look.
         ImGuiIO& io = ImGui::GetIO();
         if ( m_window != nullptr && glfwGetInputMode( m_window, GLFW_CURSOR ) == GLFW_CURSOR_DISABLED )
             io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
@@ -124,7 +125,12 @@ namespace Tomos
     void TImGuiBackend::unregisterTexture( void* p_texId )
     {
         if ( p_texId == nullptr ) return;
-        ImGui_ImplVulkan_RemoveTexture( reinterpret_cast<VkDescriptorSet>( p_texId ) );
+        const VkDescriptorSet set = reinterpret_cast<VkDescriptorSet>( p_texId );
+        // Never vkFree while prior FIF command buffers may still sample this set.
+        if ( TVkGpu* gpu = TApplication::get().gpu() )
+            gpu->retire( set );
+        else
+            ImGui_ImplVulkan_RemoveTexture( set );
     }
 
     bool TImGuiBackend::capturingUi()

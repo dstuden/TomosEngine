@@ -24,6 +24,7 @@ namespace Tomos
         };
         destroy( m_shadowPipeline );
         destroy( m_skinnedShadowPipeline );
+        destroy( m_shadowSpritePipeline );
         destroy( m_cullPipeline );
         for ( auto& tech : m_meshTechniques ) tech.destroyAll( device );
         destroy( m_spriteCutoutPipeline );
@@ -43,10 +44,11 @@ namespace Tomos
         const VkDevice device = m_gpu.device();
 
         {
-            const VkDescriptorSetLayout setLayouts[] = { m_sceneLayout, m_gpu.layouts().m_material };
+            // Set 2: bindless texture table, for techniques that index textures from data (Ground).
+            const VkDescriptorSetLayout setLayouts[] = { m_sceneLayout, m_gpu.layouts().m_material, m_textureTable.layout() };
             VkPipelineLayoutCreateInfo  li{};
             li.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            li.setLayoutCount = 2;
+            li.setLayoutCount = 3;
             li.pSetLayouts    = setLayouts;
             if ( vkCreatePipelineLayout( device, &li, nullptr, &m_forwardPipeLayout ) != VK_SUCCESS )
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to create forward pipeline layout" );
@@ -71,13 +73,27 @@ namespace Tomos
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to create cull pipeline layout" );
         }
         {
-            const VkDescriptorSetLayout setLayouts[] = { m_spriteSetLayout, m_spriteTexLayout };
+            // Sprites: set 0 scene, 1 bindless textures, 2 sprite SSBO.
+            const VkDescriptorSetLayout setLayouts[] = { m_sceneLayout, m_textureTable.layout(), m_spriteSetLayout };
             VkPipelineLayoutCreateInfo  li{};
             li.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            li.setLayoutCount = 2;
+            li.setLayoutCount = 3;
             li.pSetLayouts    = setLayouts;
             if ( vkCreatePipelineLayout( device, &li, nullptr, &m_spritePipeLayout ) != VK_SUCCESS )
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to create sprite pipeline layout" );
+        }
+        {
+            // Sprite shadow casters: the sprite set + bindless texture table; lightVP + light vec pushed.
+            const VkDescriptorSetLayout setLayouts[] = { m_spriteSetLayout, m_textureTable.layout() };
+            VkPushConstantRange         push{ VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( glm::mat4 ) + sizeof( glm::vec4 ) };
+            VkPipelineLayoutCreateInfo  li{};
+            li.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            li.setLayoutCount         = 2;
+            li.pSetLayouts            = setLayouts;
+            li.pushConstantRangeCount = 1;
+            li.pPushConstantRanges    = &push;
+            if ( vkCreatePipelineLayout( device, &li, nullptr, &m_shadowSpritePipeLayout ) != VK_SUCCESS )
+                throw std::runtime_error( "[TVkClusteredRenderer] Failed to create sprite shadow pipeline layout" );
         }
         {
             VkPushConstantRange        push{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof( uint32_t ) };
@@ -153,7 +169,11 @@ namespace Tomos
 
         VkPipelineMultisampleStateCreateInfo multisample{};
         multisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        multisample.rasterizationSamples = m_msaaSamples;
+
+        VkPipelineMultisampleStateCreateInfo shadowMultisample{};
+        shadowMultisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        shadowMultisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
         VkPipelineDepthStencilStateCreateInfo depthStencil{};
         depthStencil.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -167,6 +187,21 @@ namespace Tomos
         dynamicState.dynamicStateCount = 3;
         dynamicState.pDynamicStates    = dynStates;
 
+        // Shared by every shadow-map pipeline (mesh, skinned, sprite): depth-only, two-sided, biased.
+        VkPipelineRasterizationStateCreateInfo shadowRaster{};
+        shadowRaster.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        shadowRaster.polygonMode             = VK_POLYGON_MODE_FILL;
+        shadowRaster.cullMode                = VK_CULL_MODE_NONE;
+        shadowRaster.frontFace               = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        shadowRaster.lineWidth               = 1.0f;
+        shadowRaster.depthBiasEnable         = VK_TRUE;
+        shadowRaster.depthBiasConstantFactor = 0.5f;
+        shadowRaster.depthBiasSlopeFactor    = 1.25f;
+
+        VkPipelineRenderingCreateInfo shadowRenderingInfo{};
+        shadowRenderingInfo.sType                 = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        shadowRenderingInfo.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+
         TMeshTechniqueCreateCtx techCtx{};
         techCtx.m_device        = device;
         techCtx.m_layout        = m_forwardPipeLayout;
@@ -175,37 +210,31 @@ namespace Tomos
         techCtx.m_multisample   = &multisample;
         techCtx.m_dynamicState  = &dynamicState;
 
+        auto addTechnique = [ & ]( TMeshTechniqueId p_id, const std::string& p_name, bool p_opaque, bool p_blend, bool p_skinned )
         {
-            const std::string        staticVert  = VkUtil::resolveShaderPath( "forward.vert.spv" );
+            const std::string        vert        = VkUtil::resolveShaderPath( ( p_name + ".vert.spv" ).c_str() );
+            const std::string        frag        = VkUtil::resolveShaderPath( ( p_name + ".frag.spv" ).c_str() );
             const std::string        skinnedVert = VkUtil::resolveShaderPath( "skinned.vert.spv" );
-            const std::string        frag        = VkUtil::resolveShaderPath( "forward.frag.spv" );
             TMeshTechniqueCreateDesc desc{};
-            desc.m_staticVertSpv  = staticVert.c_str();
-            desc.m_skinnedVertSpv = skinnedVert.c_str();
+            desc.m_staticVertSpv  = vert.c_str();
+            desc.m_skinnedVertSpv = p_skinned ? skinnedVert.c_str() : nullptr;
             desc.m_fragSpv        = frag.c_str();
-            desc.m_label          = "forward";
-            desc.m_createOpaque   = true;
-            desc.m_createBlend    = true;
-            createMeshTechniquePipelines( techCtx, desc, m_meshTechniques[ static_cast<size_t>( TMeshTechniqueId::Forward ) ] );
-        }
-
-        {
-            const std::string        staticVert  = VkUtil::resolveShaderPath( "water.vert.spv" );
-            const std::string        skinnedVert = VkUtil::resolveShaderPath( "skinned.vert.spv" );
-            const std::string        frag        = VkUtil::resolveShaderPath( "water.frag.spv" );
-            TMeshTechniqueCreateDesc desc{};
-            desc.m_staticVertSpv  = staticVert.c_str();
-            desc.m_skinnedVertSpv = skinnedVert.c_str();
-            desc.m_fragSpv        = frag.c_str();
-            desc.m_label          = "water";
-            desc.m_createOpaque   = false;
-            desc.m_createBlend    = true;
-            createMeshTechniquePipelines( techCtx, desc, m_meshTechniques[ static_cast<size_t>( TMeshTechniqueId::Water ) ] );
-        }
+            desc.m_label          = p_name.c_str();
+            desc.m_createOpaque   = p_opaque;
+            desc.m_createBlend    = p_blend;
+            createMeshTechniquePipelines( techCtx, desc, m_meshTechniques[ static_cast<size_t>( p_id ) ] );
+        };
+        addTechnique( TMeshTechniqueId::Forward, "forward", true, true, true );
+        addTechnique( TMeshTechniqueId::Ground, "ground", true, false, false );
 
         {
             const VkShaderModule vertMod = VkUtil::loadSpv( device, VkUtil::resolveShaderPath( "sprite.vert.spv" ).c_str() );
             const VkShaderModule fragMod = VkUtil::loadSpv( device, VkUtil::resolveShaderPath( "sprite.frag.spv" ).c_str() );
+
+            // sprite.frag constant_id 0: alpha-to-coverage, on for cutout.
+            const int                a2cOn = 1;
+            VkSpecializationMapEntry a2cEntry{ 0, 0, sizeof( a2cOn ) };
+            VkSpecializationInfo     a2cSpec{ 1, &a2cEntry, sizeof( a2cOn ), &a2cOn };
 
             VkPipelineShaderStageCreateInfo stages[ 2 ]{};
             stages[ 0 ].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -216,6 +245,9 @@ namespace Tomos
             stages[ 1 ].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
             stages[ 1 ].module = fragMod;
             stages[ 1 ].pName  = "main";
+
+            VkPipelineMultisampleStateCreateInfo cutoutMultisample = multisample;
+            cutoutMultisample.alphaToCoverageEnable                = msaaEnabled() ? VK_TRUE : VK_FALSE;
 
             VkPipelineVertexInputStateCreateInfo vertexInput{};
             vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -267,19 +299,22 @@ namespace Tomos
             pi.pInputAssemblyState = &inputAsm;
             pi.pViewportState      = &viewportState;
             pi.pRasterizationState = &raster;
-            pi.pMultisampleState   = &multisample;
+            pi.pMultisampleState   = &cutoutMultisample;
             pi.pDepthStencilState  = &spriteDepth;
             pi.pColorBlendState    = &blend;
             pi.pDynamicState       = &dynamicState;
             pi.layout              = m_spritePipeLayout;
 
-            spriteDepth.depthWriteEnable = VK_TRUE;
-            blend.pAttachments           = &opaqueAtt;
+            spriteDepth.depthWriteEnable    = VK_TRUE;
+            blend.pAttachments              = &opaqueAtt;
+            stages[ 1 ].pSpecializationInfo = &a2cSpec;
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_spriteCutoutPipeline ) != VK_SUCCESS )
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to create sprite cutout pipeline" );
 
-            spriteDepth.depthWriteEnable = VK_FALSE;
-            blend.pAttachments           = &blendAtt;
+            spriteDepth.depthWriteEnable    = VK_FALSE;
+            blend.pAttachments              = &blendAtt;
+            pi.pMultisampleState            = &multisample;
+            stages[ 1 ].pSpecializationInfo = nullptr;  // kAlphaToCoverage defaults to 0
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_spriteBlendPipeline ) != VK_SUCCESS )
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to create sprite blend pipeline" );
 
@@ -380,30 +415,16 @@ namespace Tomos
             vertexInput.vertexAttributeDescriptionCount = 1;
             vertexInput.pVertexAttributeDescriptions    = &attr;
 
-            VkPipelineRasterizationStateCreateInfo raster{};
-            raster.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-            raster.polygonMode             = VK_POLYGON_MODE_FILL;
-            raster.cullMode                = VK_CULL_MODE_NONE;
-            raster.frontFace               = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-            raster.lineWidth               = 1.0f;
-            raster.depthBiasEnable         = VK_TRUE;
-            raster.depthBiasConstantFactor = 1.25f;
-            raster.depthBiasSlopeFactor    = 1.75f;
-
-            VkPipelineRenderingCreateInfo renderingInfo{};
-            renderingInfo.sType                 = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-            renderingInfo.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
-
             VkGraphicsPipelineCreateInfo pi{};
             pi.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-            pi.pNext               = &renderingInfo;
+            pi.pNext               = &shadowRenderingInfo;
             pi.stageCount          = 1;
             pi.pStages             = &stage;
             pi.pVertexInputState   = &vertexInput;
             pi.pInputAssemblyState = &inputAsm;
             pi.pViewportState      = &viewportState;
-            pi.pRasterizationState = &raster;
-            pi.pMultisampleState   = &multisample;
+            pi.pRasterizationState = &shadowRaster;
+            pi.pMultisampleState   = &shadowMultisample;
             pi.pDepthStencilState  = &depthStencil;
             pi.pDynamicState       = &dynamicState;
             pi.layout              = m_shadowPipeLayout;
@@ -441,30 +462,16 @@ namespace Tomos
             vertexInput.vertexAttributeDescriptionCount = 3;
             vertexInput.pVertexAttributeDescriptions    = attrs;
 
-            VkPipelineRasterizationStateCreateInfo raster{};
-            raster.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-            raster.polygonMode             = VK_POLYGON_MODE_FILL;
-            raster.cullMode                = VK_CULL_MODE_NONE;
-            raster.frontFace               = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-            raster.lineWidth               = 1.0f;
-            raster.depthBiasEnable         = VK_TRUE;
-            raster.depthBiasConstantFactor = 1.25f;
-            raster.depthBiasSlopeFactor    = 1.75f;
-
-            VkPipelineRenderingCreateInfo renderingInfo{};
-            renderingInfo.sType                 = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-            renderingInfo.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
-
             VkGraphicsPipelineCreateInfo pi{};
             pi.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-            pi.pNext               = &renderingInfo;
+            pi.pNext               = &shadowRenderingInfo;
             pi.stageCount          = 1;
             pi.pStages             = &stage;
             pi.pVertexInputState   = &vertexInput;
             pi.pInputAssemblyState = &inputAsm;
             pi.pViewportState      = &viewportState;
-            pi.pRasterizationState = &raster;
-            pi.pMultisampleState   = &multisample;
+            pi.pRasterizationState = &shadowRaster;
+            pi.pMultisampleState   = &shadowMultisample;
             pi.pDepthStencilState  = &depthStencil;
             pi.pDynamicState       = &dynamicState;
             pi.layout              = m_shadowPipeLayout;
@@ -473,6 +480,45 @@ namespace Tomos
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to create skinned shadow pipeline" );
 
             vkDestroyShaderModule( device, vertMod, nullptr );
+        }
+
+        {
+            // Sprite shadow casters: no vertex buffers (quad from gl_VertexIndex), alpha-tested.
+            const VkShaderModule vertMod = VkUtil::loadSpv( device, VkUtil::resolveShaderPath( "shadow_sprite.vert.spv" ).c_str() );
+            const VkShaderModule fragMod = VkUtil::loadSpv( device, VkUtil::resolveShaderPath( "shadow_sprite.frag.spv" ).c_str() );
+
+            VkPipelineShaderStageCreateInfo stages[ 2 ]{};
+            stages[ 0 ].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stages[ 0 ].stage  = VK_SHADER_STAGE_VERTEX_BIT;
+            stages[ 0 ].module = vertMod;
+            stages[ 0 ].pName  = "main";
+            stages[ 1 ].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stages[ 1 ].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
+            stages[ 1 ].module = fragMod;
+            stages[ 1 ].pName  = "main";
+
+            VkPipelineVertexInputStateCreateInfo vertexInput{};
+            vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+            VkGraphicsPipelineCreateInfo pi{};
+            pi.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            pi.pNext               = &shadowRenderingInfo;
+            pi.stageCount          = 2;
+            pi.pStages             = stages;
+            pi.pVertexInputState   = &vertexInput;
+            pi.pInputAssemblyState = &inputAsm;
+            pi.pViewportState      = &viewportState;
+            pi.pRasterizationState = &shadowRaster;
+            pi.pMultisampleState   = &shadowMultisample;
+            pi.pDepthStencilState  = &depthStencil;
+            pi.pDynamicState       = &dynamicState;
+            pi.layout              = m_shadowSpritePipeLayout;
+
+            if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_shadowSpritePipeline ) != VK_SUCCESS )
+                throw std::runtime_error( "[TVkClusteredRenderer] Failed to create sprite shadow pipeline" );
+
+            vkDestroyShaderModule( device, vertMod, nullptr );
+            vkDestroyShaderModule( device, fragMod, nullptr );
         }
     }
 

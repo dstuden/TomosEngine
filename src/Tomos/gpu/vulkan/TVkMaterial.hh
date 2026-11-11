@@ -1,7 +1,10 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <glm/glm.hpp>
+#include <span>
+#include <vector>
 #include <vulkan/vulkan.h>
 
 #include "Tomos/gpu/TGpuEnums.hh"
@@ -25,11 +28,14 @@ namespace Tomos
         bool             m_doubleSided     = false;
         bool             m_hasNormalMap    = false;
 
-        // Textures borrowed — material does not own them.
+        // Textures borrowed - material does not own them.
         const TVkImage* m_baseTexture     = nullptr;
         const TVkImage* m_metRghTexture   = nullptr;
         const TVkImage* m_emissionTexture = nullptr;
         const TVkImage* m_normalTexture   = nullptr;
+
+        // Optional technique data for the storage buffer at set 1, binding 5; empty = unbound.
+        std::span<const std::byte> m_storageData;
     };
 
     class TVkGpu;
@@ -119,10 +125,13 @@ namespace Tomos
             d.m_metRghTexture   = m_metRghTexture;
             d.m_emissionTexture = p_emissionOverride != nullptr ? p_emissionOverride : m_emissionTexture;
             d.m_normalTexture   = m_normalTexture;
+            d.m_storageData     = m_storageData;
             return d;
         }
 
     private:
+        friend class TVkGpu;  // uploads m_storageBuffer
+
         // Matches Material in shaders (std140).
         struct alignas( 16 ) TMaterialUBO
         {
@@ -145,6 +154,8 @@ namespace Tomos
         // Per-FIF UBO + set so host push cannot overwrite an in-flight slot.
         std::array<VkDescriptorSet, g_kMaterialFramesInFlight> m_descriptorSets{};
         std::array<TVkBuffer, g_kMaterialFramesInFlight>       m_uniformBuffers{};
+        TVkBuffer                                              m_storageBuffer;  // immutable, shared by every frame's set
+        std::vector<std::byte>                                 m_storageData;  // CPU copy for makeDesc
         mutable uint32_t                               m_uploadedMask = 0;  // bit i = slot i has current m_ubo
         TMaterialUBO                                   m_ubo{};
         bool                                           m_hasNormalMap = false;

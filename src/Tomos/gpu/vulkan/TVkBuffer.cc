@@ -90,9 +90,9 @@ namespace Tomos
 
     void TVkBuffer::upload( const void* p_data, size_t p_offset, size_t p_size ) const
     {
-        if ( !isHostVisible( m_usage ) ) throw std::runtime_error( "[TVkBuffer] Cannot upload — buffer is not host-visible" );
-        if ( p_data == nullptr ) throw std::runtime_error( "[TVkBuffer] Cannot upload — data is null" );
-        if ( p_offset + p_size > m_size ) throw std::runtime_error( "[TVkBuffer] Cannot upload — range exceeds buffer size" );
+        if ( !isHostVisible( m_usage ) ) throw std::runtime_error( "[TVkBuffer] Cannot upload - buffer is not host-visible" );
+        if ( p_data == nullptr ) throw std::runtime_error( "[TVkBuffer] Cannot upload - data is null" );
+        if ( p_offset + p_size > m_size ) throw std::runtime_error( "[TVkBuffer] Cannot upload - range exceeds buffer size" );
 
         if ( m_mapped != nullptr )
         {

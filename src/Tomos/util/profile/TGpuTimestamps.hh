@@ -35,8 +35,7 @@ namespace Tomos
     inline const char* gpuPassName( TGpuPass p_pass )
     {
         if ( p_pass == TGpuPass::Count ) return "?";
-        const auto name = Reflect::enumName( p_pass );
-        return name.empty() ? "?" : name.data();
+        return Reflect::enumNameCStrOr( p_pass, "?" );
     }
 
     // Lazy VkQueryPool timestamps. Created on first capture; writes only while capturing.

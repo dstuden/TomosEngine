@@ -46,7 +46,7 @@ namespace Tomos
 
         static void onUpdate();
 
-        // FPS/frame time → window title.
+        // FPS/frame time -> window title.
         void updatePerfStats( float p_dt );
 
         TWindowData& getData() { return m_data; }

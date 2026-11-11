@@ -8,7 +8,7 @@ namespace Tomos
 {
     class TApplication;
 
-    // glfwGet* bypasses the event system. BlockFn returns true → report "not pressed".
+    // glfwGet* bypasses the event system. BlockFn returns true -> report "not pressed".
     // Edge detection tracks raw device state so held keys don't fire on unblock.
     // TApplication calls beginFrame() once per frame before mouseDelta().
     class TInput

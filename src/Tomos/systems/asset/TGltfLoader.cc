@@ -137,7 +137,7 @@ namespace Tomos
                 if ( p_ai->mNumBones > g_kMaxBonesPerSkin )
                 {
                     TLOG_WARN() << "[TGltfLoader] Mesh '" << p_ai->mName.C_Str() << "' has " << p_ai->mNumBones << " bones (max " << g_kMaxBonesPerSkin
-                                << ") — skinning skipped\n";
+                                << ") - skinning skipped\n";
                 }
                 else
                 {
@@ -181,7 +181,7 @@ namespace Tomos
                         else
                         {
                             // Unweighted verts would skin to the zero matrix and collapse to the
-                            // origin — bind fully to joint 0 instead (common glTF convention).
+                            // origin - bind fully to joint 0 instead (common glTF convention).
                             joints[ i ]  = glm::uvec4( 0 );
                             weights[ i ] = glm::vec4( 1.0f, 0.0f, 0.0f, 0.0f );
                         }
@@ -221,7 +221,7 @@ namespace Tomos
             return mesh;
         }
 
-        // Key: path (or "*N" embedded index) + srgb flag — same file with different color space stays distinct.
+        // Key: path (or "*N" embedded index) + srgb flag - same file with different color space stays distinct.
         using TTexCache = std::unordered_map<std::string, int32_t>;
 
         std::string texCacheKey( const std::string& p_texPath, bool p_isSrgb ) { return p_texPath + ( p_isSrgb ? "\x01s" : "\x01l" ); }
@@ -285,7 +285,7 @@ namespace Tomos
                 aiString path;
                 if ( p_mat->GetTexture( p_type, 0, &path ) != AI_SUCCESS ) return g_kTexDefault;
                 const int32_t idx = pushTexture( p_scene, path.C_Str(), p_baseDir, p_srgb, p_textures, p_cache );
-                if ( idx == g_kTexMissing ) TLOG_WARN() << "[TGltfLoader] Failed to load texture '" << path.C_Str() << "' — using missing texture";
+                if ( idx == g_kTexMissing ) TLOG_WARN() << "[TGltfLoader] Failed to load texture '" << path.C_Str() << "' - using missing texture";
                 return idx;
             };
 
@@ -300,7 +300,7 @@ namespace Tomos
                     desc.m_normalTex    = pushTexture( p_scene, normPath.C_Str(), p_baseDir, false, p_textures, p_cache );
                     desc.m_hasNormalMap = true;
                     if ( desc.m_normalTex == g_kTexMissing )
-                        TLOG_WARN() << "[TGltfLoader] Failed to load normal map '" << normPath.C_Str() << "' — using missing texture";
+                        TLOG_WARN() << "[TGltfLoader] Failed to load normal map '" << normPath.C_Str() << "' - using missing texture";
                 }
                 float normalScale = 1.0f;
                 if ( aiGetMaterialFloat( p_mat, AI_MATKEY_GLTF_TEXTURE_SCALE( aiTextureType_NORMALS, 0 ), &normalScale ) == AI_SUCCESS )
@@ -380,7 +380,7 @@ namespace Tomos
             return clip;
         }
 
-        std::unique_ptr<TVkMesh> uploadMesh( const TCpuMeshData& p_cpu, TVkGpu& p_gpu )
+        std::unique_ptr<TVkMesh> uploadCpuMesh( const TCpuMeshData& p_cpu, TVkGpu& p_gpu )
         {
             auto mesh            = std::make_unique<TVkMesh>();
             mesh->m_aabb         = p_cpu.m_aabb;
@@ -542,6 +542,8 @@ namespace Tomos
         return pkg;
     }
 
+    std::unique_ptr<TVkMesh> TGltfLoader::uploadMesh( const TCpuMeshData& p_mesh, TVkGpu& p_gpu ) { return uploadCpuMesh( p_mesh, p_gpu ); }
+
     std::unique_ptr<TGpuAsset> TGltfLoader::uploadGpu( TCpuGltfPackage&& p_package, TVkGpu& p_gpu )
     {
         if ( !p_package.m_ok ) throw std::runtime_error( "[TGltfLoader] Failed to load '" + p_package.m_sourcePath + "': " + p_package.m_error );
@@ -580,7 +582,7 @@ namespace Tomos
             binding.m_boneNames           = std::move( mesh.m_boneNames );
             binding.m_inverseBindMatrices = std::move( mesh.m_inverseBindMatrices );
             asset->m_meshBindings.push_back( std::move( binding ) );
-            asset->m_meshes.push_back( uploadMesh( mesh, p_gpu ) );
+            asset->m_meshes.push_back( uploadCpuMesh( mesh, p_gpu ) );
         }
 
         p_gpu.endUploadBatch();
@@ -603,8 +605,7 @@ namespace Tomos
             desc.m_emissionTexture = resolveTex( mat.m_emissionTex, asset->m_textures, p_gpu );
             desc.m_normalTexture   = resolveTex( mat.m_normalTex, asset->m_textures, p_gpu );
 
-            asset->m_materials.push_back(
-                    std::make_unique<TVkMaterial>( p_gpu.device(), p_gpu.physDevice(), p_gpu.descPool(), p_gpu.layouts().m_material, desc ) );
+            asset->m_materials.push_back( p_gpu.createMaterial( desc ) );
         }
 
         asset->m_clips.reserve( p_package.m_clips.size() );

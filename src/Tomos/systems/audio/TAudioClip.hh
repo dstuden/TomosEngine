@@ -4,7 +4,7 @@
 
 namespace Tomos
 {
-    // TAudioComponent borrows — keep alive while emitters use it.
+    // TAudioComponent borrows - keep alive while emitters use it.
     class TAudioClip
     {
     public:

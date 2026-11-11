@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "Tomos/gpu/vulkan/TVkMaterial.hh"
 #include "Tomos/gpu/vulkan/TVkUtil.hh"
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
 
@@ -24,7 +25,8 @@ namespace Tomos
 
     void TVkGpu::resetValidationErrorCount() { g_validationErrorCount.store( 0, std::memory_order_relaxed ); }
 
-    TVkGpu::TVkGpu( GLFWwindow* p_window, bool p_validation ) : m_window( p_window ), m_validation( p_validation )
+    TVkGpu::TVkGpu( GLFWwindow* p_window, bool p_validation, uint32_t p_msaaSamples ) :
+        m_window( p_window ), m_validation( p_validation ), m_requestedMsaa( p_msaaSamples )
     {
         createInstance();
         if ( m_validation ) createDebugMessenger();
@@ -37,7 +39,7 @@ namespace Tomos
         createDescriptorPool();
         createLayouts();
 
-        // Neutral 1×1 white — intentional "no texture" fills (optional material
+        // Neutral 1x1 white - intentional "no texture" fills (optional material
         // maps, tinted sprites, soft particles).
         {
             TVkImageDesc desc{};
@@ -103,6 +105,13 @@ namespace Tomos
         return ( m_frameIndex + g_kFramesInFlight - 1 ) % g_kFramesInFlight;
     }
 
+    std::unique_ptr<TVkMaterial> TVkGpu::createMaterial( const TVkMaterialDesc& p_desc )
+    {
+        auto material = std::make_unique<TVkMaterial>( m_device, m_physDevice, descPool(), layouts().m_material, p_desc );
+        if ( material->m_storageBuffer.valid() ) uploadBuffer( material->m_storageBuffer, material->m_storageData.data(), material->m_storageData.size() );
+        return material;
+    }
+
     void TVkGpu::retire( TVkBuffer&& p_buffer )
     {
         if ( !p_buffer.valid() ) return;
@@ -144,7 +153,7 @@ namespace Tomos
         if ( m_device != VK_NULL_HANDLE ) vkDeviceWaitIdle( m_device );
         flushRetire();
 
-        // Drop upload staging first — buffers may host-unmap during destruction.
+        // Drop upload staging first - buffers may host-unmap during destruction.
         if ( m_batchOpen ) endUploadBatch();
         destroyUploadRing();
 
@@ -188,6 +197,13 @@ namespace Tomos
         vkDestroyInstance( m_instance, nullptr );
     }
 
+    bool TVkGpu::consumeFirstUiSwapchainPass()
+    {
+        const bool first       = m_firstUiSwapchainPass;
+        m_firstUiSwapchainPass = false;
+        return first;
+    }
+
     void TVkGpu::startFrame()
     {
         m_frameOpen = false;
@@ -196,8 +212,9 @@ namespace Tomos
 
         vkWaitForFences( m_device, 1, &frame.m_fence, VK_TRUE, UINT64_MAX );
 
-        // Previous use of this frame slot is done — safe to destroy retired objects.
+        // Previous use of this frame slot is done - safe to destroy retired objects.
         drainRetireSlot( m_frameIndex );
+        m_firstUiSwapchainPass = true;
 
         // Apply deferred swapchain / render-extent changes after the prior frame
         // has finished (fence waited) and before acquire / recording.
@@ -229,7 +246,7 @@ namespace Tomos
         if ( !m_frameOpen ) return;
 
         // Populate fills frameState in onRender (after post-update TRS). Upload here
-        // so SSBOs match this frame's draws — still just host memcpy, no GPU idle.
+        // so SSBOs match this frame's draws - still just host memcpy, no GPU idle.
         uploadFrameState( m_frames[ m_frameIndex ] );
         m_renderer->render( m_frames[ m_frameIndex ].m_cmd, m_frameIndex, m_frameState );
     }
@@ -287,7 +304,7 @@ namespace Tomos
         presentInfo.pImageIndices      = &m_imageIndex;
 
         const VkResult result = vkQueuePresentKHR( m_presentQueue, &presentInfo );
-        // Defer rebuild — do not waitIdle while this frame's fence is still the
+        // Defer rebuild - do not waitIdle while this frame's fence is still the
         // in-flight marker for the just-submitted work (next startFrame flushes).
         if ( result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR ) m_swapchainDirty = true;
 
@@ -389,14 +406,22 @@ namespace Tomos
             }
             if ( gfx == UINT32_MAX || present == UINT32_MAX ) continue;
 
+            VkPhysicalDeviceVulkan12Features feat12{};
+            feat12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
             VkPhysicalDeviceVulkan13Features feat13{};
             feat13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+            feat13.pNext = &feat12;
             VkPhysicalDeviceFeatures2 feat2{};
             feat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
             feat2.pNext = &feat13;
             vkGetPhysicalDeviceFeatures2( dev, &feat2 );
 
             if ( !feat13.dynamicRendering || !feat13.synchronization2 ) continue;
+            // Bindless sprite textures (TVkTextureTable).
+            if ( !feat12.descriptorIndexing || !feat12.runtimeDescriptorArray || !feat12.descriptorBindingPartiallyBound ||
+                 !feat12.descriptorBindingSampledImageUpdateAfterBind || !feat12.descriptorBindingUpdateUnusedWhilePending ||
+                 !feat12.shaderSampledImageArrayNonUniformIndexing )
+                continue;
 
             int score = 0;
             if ( props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU )
@@ -416,7 +441,7 @@ namespace Tomos
         if ( best == VK_NULL_HANDLE )
             throw std::runtime_error(
                     "[TVkGpu] No suitable physical device found (requires Vulkan 1.3 + dynamicRendering + "
-                    "synchronization2)" );
+                    "synchronization2 + descriptor indexing)" );
 
         m_physDevice = best;
     }
@@ -437,8 +462,18 @@ namespace Tomos
             queueInfos.push_back( qi );
         }
 
+        VkPhysicalDeviceVulkan12Features feat12{};
+        feat12.sType                                        = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        feat12.descriptorIndexing                           = VK_TRUE;
+        feat12.runtimeDescriptorArray                       = VK_TRUE;
+        feat12.descriptorBindingPartiallyBound              = VK_TRUE;
+        feat12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        feat12.descriptorBindingUpdateUnusedWhilePending    = VK_TRUE;
+        feat12.shaderSampledImageArrayNonUniformIndexing    = VK_TRUE;
+
         VkPhysicalDeviceVulkan13Features feat13{};
         feat13.sType            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        feat13.pNext            = &feat12;
         feat13.dynamicRendering = VK_TRUE;
         feat13.synchronization2 = VK_TRUE;
 
@@ -510,7 +545,7 @@ namespace Tomos
     {
         const std::array<VkDescriptorPoolSize, 3> sizes{ {
                 { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096 },
-                { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 512 },
+                { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4096 },
                 { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192 },
         } };
 
@@ -527,10 +562,17 @@ namespace Tomos
 
     void TVkGpu::createLayouts()
     {
-        auto makeLayout = [ & ]( const std::vector<VkDescriptorSetLayoutBinding>& p_bindings ) -> VkDescriptorSetLayout
+        auto makeLayout = [ & ]( const std::vector<VkDescriptorSetLayoutBinding>& p_bindings,
+                                 const std::vector<VkDescriptorBindingFlags>&     p_flags = {} ) -> VkDescriptorSetLayout
         {
+            VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{};
+            flagsInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+            flagsInfo.bindingCount  = static_cast<uint32_t>( p_flags.size() );
+            flagsInfo.pBindingFlags = p_flags.data();
+
             VkDescriptorSetLayoutCreateInfo ci{};
             ci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            ci.pNext        = p_flags.empty() ? nullptr : &flagsInfo;
             ci.bindingCount = static_cast<uint32_t>( p_bindings.size() );
             ci.pBindings    = p_bindings.data();
             VkDescriptorSetLayout layout{};
@@ -539,13 +581,17 @@ namespace Tomos
             return layout;
         };
 
-        m_layouts.m_material = makeLayout( {
-                { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
-                { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
-                { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
-                { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
-                { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
-        } );
+        m_layouts.m_material = makeLayout(
+                {
+                        { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                        { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                        { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                        { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                        { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                        { 5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                },
+                // binding 5: optional technique storage
+                { 0, 0, 0, 0, 0, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT } );
     }
 
     VKAPI_ATTR VkBool32 VKAPI_CALL TVkGpu::debugCallback( VkDebugUtilsMessageSeverityFlagBitsEXT      p_severity, VkDebugUtilsMessageTypeFlagsEXT,

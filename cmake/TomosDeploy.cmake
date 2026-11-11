@@ -11,9 +11,9 @@ if(NOT TOMOS_GLSLC)
 		"  Windows:  install LunarG Vulkan SDK and add its Bin directory to PATH")
 endif()
 
-# Compile GLSL → SPIR-V. Creates custom target <name> and sets:
-#   TOMOS_SHADER_OUTPUT_DIR  — directory of *.spv
-#   TOMOS_SHADER_BASENAMES   — list of GLSL basenames (e.g. forward.frag)
+# Compile GLSL -> SPIR-V. Creates custom target <name> and sets:
+#   TOMOS_SHADER_OUTPUT_DIR - directory of *.spv
+#   TOMOS_SHADER_BASENAMES - list of GLSL basenames (e.g. forward.frag)
 #
 # tomos_compile_shaders(<name>
 #   SOURCES <glsl>...
@@ -39,7 +39,7 @@ function(tomos_compile_shaders NAME)
 		if(NOT _dup EQUAL -1)
 			message(FATAL_ERROR
 				"tomos_compile_shaders(${NAME}): duplicate shader basename '${_file_name}'\n"
-				"  (SPIR-V is flat: shaders/${_file_name}.spv — rename one of the sources)")
+				"  (SPIR-V is flat: shaders/${_file_name}.spv - rename one of the sources)")
 		endif()
 		list(APPEND _seen "${_file_name}")
 		list(APPEND _basenames "${_file_name}")
@@ -53,7 +53,7 @@ function(tomos_compile_shaders NAME)
 			if(NOT _hit EQUAL -1)
 				message(FATAL_ERROR
 					"tomos_compile_shaders(${NAME}): '${_bn}' collides with an engine shader\n"
-					"  Engine and game SPIR-V share shaders/<name>.spv — rename the game shader "
+					"  Engine and game SPIR-V share shaders/<name>.spv - rename the game shader "
 					"(e.g. mygame_${_bn}).")
 			endif()
 		endforeach()
@@ -98,7 +98,7 @@ function(tomos_compile_shaders NAME)
 			OUTPUT "${_spv}"
 			COMMAND ${TOMOS_GLSLC} ${_opt_flags} ${_base_flags} -o "${_spv}" "${_glsl}"
 			DEPENDS "${_glsl}" ${_common_headers}
-			COMMENT "Compiling ${_file_name} → ${_file_name}.spv"
+			COMMENT "Compiling ${_file_name} -> ${_file_name}.spv"
 			VERBATIM
 		)
 		list(APPEND _spv_outputs "${_spv}")
@@ -152,7 +152,7 @@ function(tomos_deploy_runtime APP)
 				list(GET _owners ${_hit} _prev)
 				message(FATAL_ERROR
 					"tomos_deploy_runtime(${APP}): shader basename '${_bn}' used by both '${_prev}' and '${_st}'\n"
-					"  SPIR-V is flat under shaders/ — rename one of them.")
+					"  SPIR-V is flat under shaders/ - rename one of them.")
 			endif()
 			list(APPEND _claimed "${_bn}")
 			list(APPEND _owners "${_st}")
@@ -166,7 +166,7 @@ function(tomos_deploy_runtime APP)
 	list(REMOVE_DUPLICATES _all_shader_targets)
 	add_dependencies(${APP} ${_all_shader_targets})
 
-	# Engine SPIR-V → bin/shaders/
+	# Engine SPIR-V -> bin/shaders/
 	add_custom_command(TARGET ${APP} POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${APP}>/shaders"
 		COMMAND ${CMAKE_COMMAND} -E copy_directory

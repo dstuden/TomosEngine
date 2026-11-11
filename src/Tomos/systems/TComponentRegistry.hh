@@ -11,17 +11,11 @@
 #include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/asset/TAssetSystem.hh"
+#include "Tomos/util/reflect/TReflectResolve.hh"
 
 namespace Tomos
 {
     class TVkGpu;
-    class TSkinnedMeshComponent;
-
-    struct TPendingSkinnedJoints
-    {
-        TSkinnedMeshComponent* m_component = nullptr;
-        nlohmann::json         m_joints;
-    };
 
     struct TComponentResolveCtx
     {
@@ -33,7 +27,8 @@ namespace Tomos
 
         const TLevelStore* m_store = nullptr;
 
-        std::vector<TPendingSkinnedJoints>* m_pendingSkinned = nullptr;
+        std::vector<TPendingSkinnedJoints>* m_pendingSkinned     = nullptr;
+        std::vector<TPendingNodeHandle>*    m_pendingNodeHandles = nullptr;
     };
 
     struct TComponentTypeInfo
@@ -51,8 +46,6 @@ namespace Tomos
     public:
         static TComponentRegistry& get();
 
-        void ensureDefaults();
-
         void registerType( TComponentTypeInfo p_info );
 
         [[nodiscard]] const std::vector<TComponentTypeInfo>& types() const { return m_types; }
@@ -65,10 +58,16 @@ namespace Tomos
 
         [[nodiscard]] std::unique_ptr<TComponent> createDefault( const std::string& p_type ) const;
 
-        static void wireSkinnedJoints( std::vector<TPendingSkinnedJoints>& p_pending, const std::unordered_map<uint64_t, TSceneNode*>& p_byId );
+        // After wireNodeHandles: refresh TSkinJoint::m_node from handles.
+        static void wireSkinnedJoints( std::vector<TPendingSkinnedJoints>& p_pending, TLevelStore* p_store );
+
+        // p_fallbackRoot: keep external refs when remapping a duplicated subtree.
+        static void wireNodeHandles( std::vector<TPendingNodeHandle>& p_pending, const std::unordered_map<uint64_t, TSceneNode*>& p_byId,
+                                     TSceneNode* p_fallbackRoot = nullptr );
 
     private:
         TComponentRegistry() = default;
+        void                                    ensureDefaults();
         std::vector<TComponentTypeInfo>         m_types;
         std::unordered_map<std::string, size_t> m_byType;
         bool                                    m_defaultsRegistered = false;

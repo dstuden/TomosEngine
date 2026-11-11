@@ -148,7 +148,7 @@ namespace Tomos
                                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT );
         };
 
-        // Extract bright → mip[0] (half-res).
+        // Extract bright -> mip[0] (half-res).
         {
             const VkExtent2D ext{ mips[ 0 ].width(), mips[ 0 ].height() };
             barrierToColor( mips[ 0 ] );
@@ -215,7 +215,7 @@ namespace Tomos
 
     void TPostBloom::destroy()
     {
-        // Called from renderer teardown after device idle — immediate destroy is fine.
+        // Called from renderer teardown after device idle - immediate destroy is fine.
         for ( auto& chain : m_mips )
             for ( auto& m : chain ) m = TVkImage{};
         m_levelCount = 0;

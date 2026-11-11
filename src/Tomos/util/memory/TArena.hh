@@ -8,7 +8,7 @@
 
 namespace Tomos
 {
-    // Bump (linear) allocator. No per-allocation free — only rewind / reset.
+    // Bump (linear) allocator. No per-allocation free - only rewind / reset.
     // Never store pointers from a frame arena past rewind.
     class TArena
     {

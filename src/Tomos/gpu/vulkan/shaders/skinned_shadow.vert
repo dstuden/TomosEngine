@@ -1,7 +1,7 @@
 #version 450
 
 // Depth-only skinned shadow pass.
-// Bone matrices are jointWorld * inverseBind — already world-space.
+// Bone matrices are jointWorld * inverseBind - already world-space.
 
 layout( push_constant ) uniform Push
 {

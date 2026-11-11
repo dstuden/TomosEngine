@@ -65,6 +65,7 @@ namespace Tomos
         bool       m_overlaySelection = true;
         bool       m_overlayColliders = true;
         bool       m_overlayVelocity  = false;
+        bool       m_overlayLights    = true;
 
         std::function<void()> m_afterLoad;
 

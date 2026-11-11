@@ -32,6 +32,13 @@ namespace Tomos
         attachComponents( m_ecsInstance );
     }
 
+    void TScene::notifySystemsReady()
+    {
+        if ( m_systemsReady ) return;
+        m_systemsReady = true;
+        onSystemsReady();
+    }
+
     void TScene::deactivate()
     {
         detachComponents();

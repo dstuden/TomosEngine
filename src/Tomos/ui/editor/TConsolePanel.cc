@@ -3,6 +3,7 @@
 #include <imgui.h>
 
 #include "Tomos/util/logger/TLogger.hh"
+#include "Tomos/util/reflect/TReflectEnum.hh"
 
 namespace Tomos
 {
@@ -39,27 +40,23 @@ namespace Tomos
             if ( e.m_level == TLogLevel::WARN && !showWarn ) continue;
             if ( e.m_level == TLogLevel::ERROR && !showError ) continue;
 
-            ImVec4      col( 0.8f, 0.8f, 0.8f, 1.0f );
-            const char* tag = "INFO";
+            ImVec4 col( 0.8f, 0.8f, 0.8f, 1.0f );
             switch ( e.m_level )
             {
                 case TLogLevel::DEBUG:
                     col = ImVec4( 0.4f, 0.9f, 0.4f, 1.0f );
-                    tag = "DEBUG";
                     break;
                 case TLogLevel::WARN:
                     col = ImVec4( 0.95f, 0.8f, 0.3f, 1.0f );
-                    tag = "WARN";
                     break;
                 case TLogLevel::ERROR:
                     col = ImVec4( 1.0f, 0.4f, 0.4f, 1.0f );
-                    tag = "ERROR";
                     break;
                 default:
                     break;
             }
             ImGui::PushStyleColor( ImGuiCol_Text, col );
-            ImGui::TextUnformatted( ( e.m_time + "[" + tag + "] " + e.m_function + ": " + e.m_message ).c_str() );
+            ImGui::TextUnformatted( ( e.m_time + "[" + Reflect::enumNameCStrOr( e.m_level, "INFO" ) + "] " + e.m_function + ": " + e.m_message ).c_str() );
             ImGui::PopStyleColor();
         }
 

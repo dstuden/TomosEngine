@@ -16,7 +16,7 @@ namespace Tomos
 {
     class TVkGpu;
 
-    // Host-only glTF package — no Vulkan. Safe to build on a worker thread.
+    // Host-only glTF package - no Vulkan. Safe to build on a worker thread.
     struct TCpuTextureData
     {
         uint32_t             m_width  = 0;
@@ -79,10 +79,14 @@ namespace Tomos
     class TGltfLoader
     {
     public:
-        // Assimp + stb only — safe off the main thread.
+        // Assimp + stb only - safe off the main thread.
         static TCpuGltfPackage decodeCpu( const std::string& p_path );
 
         // Main thread: GPU upload + retain prefab template on the asset (no scene spawn).
         static std::unique_ptr<TGpuAsset> uploadGpu( TCpuGltfPackage&& p_package, TVkGpu& p_gpu );
+
+        // Uploads one CPU mesh (any streams present, 16- or 32-bit indices). Usable for
+        // procedural meshes too; wrap many calls in TVkGpu::beginUploadBatch/endUploadBatch.
+        static std::unique_ptr<TVkMesh> uploadMesh( const TCpuMeshData& p_mesh, TVkGpu& p_gpu );
     };
 }  // namespace Tomos

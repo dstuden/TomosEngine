@@ -14,6 +14,7 @@
 #include "Tomos/systems/script/TScriptComponent.hh"
 #include "Tomos/systems/sprite/TSpriteComponent.hh"
 #include "Tomos/ui/editor/TAssetBrowserPanel.hh"
+#include "Tomos/util/logger/TLogger.hh"
 
 namespace Tomos
 {
@@ -85,23 +86,17 @@ namespace Tomos
         }
 
         void deepDuplicate( TScene& p_scene, TSceneResourceBag& p_bag, const TSceneNode& p_src, TSceneNode& p_dst,
-                            std::unordered_map<uint64_t, TSceneNode*>& p_srcToDst, std::vector<TPendingSkinnedJoints>& p_pendingSkinned )
+                            std::unordered_map<uint64_t, TSceneNode*>& p_srcToDst, std::vector<TPendingSkinnedJoints>& p_pendingSkinned,
+                            std::vector<TPendingNodeHandle>& p_pendingHandles )
         {
             p_srcToDst[ p_src.m_id ] = &p_dst;
 
             auto&                assets = TApplication::get().assetSystem();
-            TComponentResolveCtx ctx{ assets, p_bag, TApplication::get().gpu(), nullptr, &p_scene.store(), &p_pendingSkinned };
+            TComponentResolveCtx ctx{ assets, p_bag, TApplication::get().gpu(), &p_srcToDst, &p_scene.store(), &p_pendingSkinned, &p_pendingHandles };
 
             for ( TComponent* c : p_src.getComponents() )
             {
                 if ( c == nullptr ) continue;
-                if ( const auto* sc = dynamic_cast<TScriptComponent*>( c ) )
-                {
-                    const std::string scriptType = sc->typeName();
-                    if ( scriptType.empty() ) continue;
-                    if ( auto loaded = TScriptComponent::makeFromType( scriptType ) ) p_dst.addComponent( std::move( loaded ) );
-                    continue;
-                }
                 const auto json = TComponentRegistry::get().saveComponent( *c, ctx );
                 if ( json.is_null() || json.empty() ) continue;
                 if ( auto loaded = TComponentRegistry::get().loadComponent( json, ctx ) ) p_dst.addComponent( std::move( loaded ) );
@@ -115,7 +110,7 @@ namespace Tomos
                 dup.m_transform.setLocalTRS( child->m_transform.translation(), child->m_transform.rotation(), child->m_transform.scale() );
                 // Parent before components so onAttach / systems see the correct links.
                 p_dst.addChild( &dup );
-                deepDuplicate( p_scene, p_bag, *child, dup, p_srcToDst, p_pendingSkinned );
+                deepDuplicate( p_scene, p_bag, *child, dup, p_srcToDst, p_pendingSkinned, p_pendingHandles );
             }
         }
 
@@ -229,8 +224,14 @@ namespace Tomos
                     {
                         std::unordered_map<uint64_t, TSceneNode*> srcToDst;
                         std::vector<TPendingSkinnedJoints>        pendingSkinned;
-                        deepDuplicate( *p_ctx.m_scene, *p_ctx.m_bag, *src, dup, srcToDst, pendingSkinned );
-                        TComponentRegistry::wireSkinnedJoints( pendingSkinned, srcToDst );
+                        std::vector<TPendingNodeHandle>           pendingHandles;
+                        deepDuplicate( *p_ctx.m_scene, *p_ctx.m_bag, *src, dup, srcToDst, pendingSkinned, pendingHandles );
+                        TComponentRegistry::wireNodeHandles( pendingHandles, srcToDst, p_ctx.m_scene );
+                        TComponentRegistry::wireSkinnedJoints( pendingSkinned, &p_ctx.m_scene->store() );
+                    }
+                    else
+                    {
+                        TLOG_WARN() << "[TSceneHierarchy] Duplicate skipped components - no resource bag";
                     }
                     p_ctx.select( dup.m_id );
                 }
@@ -264,7 +265,7 @@ namespace Tomos
 
         static char filterBuf[ 128 ] = {};
         ImGui::SetNextItemWidth( -1 );
-        ImGui::InputTextWithHint( "##filter", "Filter…", filterBuf, sizeof( filterBuf ) );
+        ImGui::InputTextWithHint( "##filter", "Filter...", filterBuf, sizeof( filterBuf ) );
         const std::string filter = filterBuf;
 
         TPendingOps ops;

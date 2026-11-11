@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -62,6 +63,9 @@ namespace Tomos
         const glm::mat4& getGlobalMatrix() const { return m_globMat; }
         const glm::mat4& getGlobalInvMatrix() const { return m_globInvMat; }
 
+        // Bumped whenever updateGlobal recomputes (own or parent change); 0 = never computed.
+        [[nodiscard]] uint32_t globalVersion() const { return m_globalVersion; }
+
     private:
         void updateLocal() const;
 
@@ -76,5 +80,6 @@ namespace Tomos
 
         glm::mat4 m_globMat{ 1.0f };
         glm::mat4 m_globInvMat{ 1.0f };
+        uint32_t  m_globalVersion = 0;
     };
 }  // namespace Tomos

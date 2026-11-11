@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 #include <vulkan/vulkan.h>
 
+#include "Tomos/gpu/TColorGrade.hh"
 #include "Tomos/gpu/vulkan/TVkImage.hh"
 
 #ifndef TOMOS_DEBUG
@@ -30,6 +31,7 @@ namespace Tomos
         float     m_near = 0.1f;
         float     m_far  = 1000.0f;
         float     m_dt   = 0.0f;  // wall-clock frame dt (temporal post filters)
+        const TColorGrade* m_grade = nullptr;  // scene grade override, if any
         glm::mat4 m_proj{ 1.0f };
         glm::mat4 m_projInv{ 1.0f };
         glm::mat4 m_view{ 1.0f };

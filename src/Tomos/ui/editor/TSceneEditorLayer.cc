@@ -1,5 +1,6 @@
 #include "Tomos/ui/editor/TSceneEditorLayer.hh"
 
+#include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -7,8 +8,11 @@
 #include <imgui_internal.h>
 
 #include "Tomos/core/app/TApplication.hh"
+#include "Tomos/core/input/TInput.hh"
 #include "Tomos/core/scene/TSceneSerializer.hh"
+#include "Tomos/core/window/TWindow.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
+#include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
 #include "Tomos/ui/TImGuiBackend.hh"
 #include "Tomos/ui/editor/TAssetBrowserPanel.hh"
 #include "Tomos/ui/editor/TConsolePanel.hh"
@@ -24,7 +28,7 @@ namespace Tomos
 {
     TSceneEditorLayer::TSceneEditorLayer( TScene& /*p_scene*/, std::string p_scenePath ) : TUiLayer( std::make_unique<TImGuiBackend>(), "SceneEditor" )
     {
-        // Resolve from sceneManager — switchPoint replaces the shared_ptr.
+        // Resolve from sceneManager - switchPoint replaces the shared_ptr.
         TScene& scene     = TApplication::get().sceneManager().scene();
         m_ctx.m_scene     = &scene;
         m_ctx.m_bag       = &scene.resources();
@@ -50,18 +54,11 @@ namespace Tomos
         auto* gpu = TApplication::get().gpu();
         if ( gpu ) gpu->waitIdle();
 
-        if ( m_registeredTex != nullptr )
-        {
-            TImGuiBackend::unregisterTexture( m_registeredTex );
-            m_registeredTex  = nullptr;
-            m_registeredView = VK_NULL_HANDLE;
-            m_ctx.m_sceneTexture = 0;
-            m_texGeneration      = 0;
-        }
+        clearRegisteredTextures();
         m_awaitExtentW = 0;
         m_awaitExtentH = 0;
 
-        // Skip TUiLayer::onDetach — it would waitIdle again.
+        // Skip TUiLayer::onDetach - it would waitIdle again.
         backend().shutdown();
 
         // App exit: skip render-target churn; TVkGpu is about to be destroyed.
@@ -233,7 +230,7 @@ namespace Tomos
         }
         if ( m_pendingStable < 2 ) return;
 
-        // Queue only — startFrame() applies after waitIdle. Keep the ImGui
+        // Queue only - startFrame() applies after waitIdle. Keep the ImGui
         // descriptor set alive until then (other in-flight frames may still
         // sample it). Blank the UI handle so this frame does not prefer a
         // stale size; syncSceneTexture rebinds after the flush.
@@ -246,45 +243,88 @@ namespace Tomos
         m_pendingStable      = 0;
     }
 
+    void TSceneEditorLayer::clearRegisteredTextures()
+    {
+        for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
+        {
+            if ( m_slotTex[ i ] != nullptr )
+            {
+                TImGuiBackend::unregisterTexture( m_slotTex[ i ] );
+                m_slotTex[ i ] = nullptr;
+            }
+        }
+        m_ctx.m_sceneTexture = 0;
+        m_texWidth           = 0;
+        m_texHeight          = 0;
+        m_texGeneration      = 0;
+    }
+
     void TSceneEditorLayer::syncSceneTexture()
     {
         auto* gpu = TApplication::get().gpu();
-        if ( gpu == nullptr || !gpu->sceneColorReady() ) return;
+        if ( gpu == nullptr || !gpu->sceneColorReady() || gpu->renderer() == nullptr ) return;
 
         const VkExtent2D ext = gpu->renderExtent();
         if ( m_awaitExtentW != 0 && ( ext.width != m_awaitExtentW || ext.height != m_awaitExtentH ) ) return;
         m_awaitExtentW = 0;
         m_awaitExtentH = 0;
 
-        const uint32_t    gen  = gpu->sceneColorGeneration();
-        const VkImageView view = gpu->sceneColorView();
-        const VkSampler   samp = gpu->sceneColorSampler();
-        if ( view == VK_NULL_HANDLE || samp == VK_NULL_HANDLE ) return;
+        const uint32_t  gen  = gpu->sceneColorGeneration();
+        const VkSampler samp = gpu->sceneColorSampler();
+        if ( samp == VK_NULL_HANDLE ) return;
 
-        // Per-FIF sceneColor: rebind when the sampled view changes (last completed slot),
-        // or when the image was recreated (generation / size).
-        if ( m_registeredTex != nullptr && m_registeredView == view && m_texWidth == ext.width && m_texHeight == ext.height && m_texGeneration == gen )
+        const uint64_t frameNo     = gpu->frameNumber();
+        const uint32_t slot        = gpu->lastCompletedFrameIndex() % g_kFramesInFlight;
+        const bool     needRebuild = m_slotTex[ 0 ] == nullptr || m_texWidth != ext.width || m_texHeight != ext.height || m_texGeneration != gen;
+        if ( needRebuild )
         {
-            m_ctx.m_sceneTexture = reinterpret_cast<ImTextureID>( m_registeredTex );
+            clearRegisteredTextures();
+            void* pending[ g_kFramesInFlight ]{};
+            for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
+            {
+                const VkImageView view = gpu->renderer()->sceneColor( i ).view();
+                if ( view == VK_NULL_HANDLE )
+                {
+                    for ( uint32_t j = 0; j < i; ++j ) TImGuiBackend::unregisterTexture( pending[ j ] );
+                    return;
+                }
+                pending[ i ] = TImGuiBackend::registerTexture( samp, view );
+            }
+            for ( uint32_t i = 0; i < g_kFramesInFlight; ++i ) m_slotTex[ i ] = pending[ i ];
+            m_texWidth           = ext.width;
+            m_texHeight          = ext.height;
+            m_texGeneration      = gen;
+            m_texValidAfterFrame = frameNo;  // current FIF writes this frame; sample next frame
+            m_ctx.m_sceneTexture = 0;
+            gpu->updateOffscreenDestination();
+        }
+
+        // Recreated sceneColor is UNDEFINED until tonemap; lastCompleted can point at a
+        // never-written slot in the rebuild frame.
+        if ( frameNo <= m_texValidAfterFrame )
+        {
+            m_ctx.m_sceneTexture = 0;
             return;
         }
 
-        // New view is already idle (created in the previous startFrame flush / prior FIF slot).
-        if ( m_registeredTex != nullptr )
-        {
-            TImGuiBackend::unregisterTexture( m_registeredTex );
-            m_registeredTex  = nullptr;
-            m_registeredView = VK_NULL_HANDLE;
-        }
-
-        m_registeredTex      = TImGuiBackend::registerTexture( samp, view );
-        m_registeredView     = view;
-        m_texWidth           = ext.width;
-        m_texHeight          = ext.height;
-        m_texGeneration      = gen;
-        m_ctx.m_sceneTexture = reinterpret_cast<ImTextureID>( m_registeredTex );
-
+        m_ctx.m_sceneTexture = reinterpret_cast<ImTextureID>( m_slotTex[ slot ] );
         gpu->updateOffscreenDestination();
+    }
+
+    void TSceneEditorLayer::handleCursorToggle()
+    {
+        if ( ImGui::GetIO().WantTextInput ) return;
+
+        TWindow&    window = TApplication::get().window();
+        GLFWwindow* native = window.getNativeWindow();
+        if ( native == nullptr ) return;
+
+        // Unblocked so ImGui nav (Tab) does not swallow the toggle.
+        if ( !TInput::keyPressed( native, GLFW_KEY_TAB, m_tabWasDown ) ) return;
+
+        const bool disabled = glfwGetInputMode( native, GLFW_CURSOR ) == GLFW_CURSOR_DISABLED;
+        window.setCursorMode( disabled ? TWindow::TCursorMode::Normal : TWindow::TCursorMode::Disabled );
+        TInput::discardMouseDelta( native );
     }
 
     void TSceneEditorLayer::syncSceneFromManager()
@@ -303,6 +343,7 @@ namespace Tomos
         TImGuiBackend::assertWithinUiFrame();
         syncSceneFromManager();
         m_ctx.syncSimulationFlag();
+        handleCursorToggle();
 
         drawMenuBar();
         drawDockspace();

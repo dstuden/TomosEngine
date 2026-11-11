@@ -5,6 +5,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -25,6 +26,8 @@ namespace Tomos
         std::string m_name = "<unnamed>";
         TTransform  m_transform;
         bool        m_dynamic = true;
+        // Not saved (with its subtree); the owner rebuilds it after a load.
+        bool m_transient = false;
 
         TSceneNode();
         explicit TSceneNode( std::string p_name );
@@ -35,7 +38,6 @@ namespace Tomos
 
         void addChild( TSceneNode* p_child );
 
-        // Detach only — does not destroy. Use store()->destroyNode(handle()) to free.
         void removeChild( TSceneNode* p_child );
 
         void clearChildren();
@@ -44,6 +46,12 @@ namespace Tomos
         void reparent( TSceneNode* p_newParent );
 
         [[nodiscard]] TSceneNode*                     getParent() const { return m_parent; }
+        [[nodiscard]] TSceneNode&                     root()
+        {
+            TSceneNode* n = this;
+            while ( n->m_parent != nullptr ) n = n->m_parent;
+            return *n;
+        }
         [[nodiscard]] const std::vector<TSceneNode*>& getChildren() const { return m_children; }
         [[nodiscard]] TNodeHandle                     handle() const { return m_handle; }
         [[nodiscard]] TLevelStore*                    store() const { return m_store; }
@@ -54,8 +62,8 @@ namespace Tomos
         TSceneNode*       findById( uint64_t p_id );
         const TSceneNode* findById( uint64_t p_id ) const;
 
-        TSceneNode*       findByName( const std::string& p_name );
-        const TSceneNode* findByName( const std::string& p_name ) const;
+        TSceneNode*       findByName( std::string_view p_name );
+        const TSceneNode* findByName( std::string_view p_name ) const;
 
         void setId( uint64_t p_id );
 
@@ -87,8 +95,7 @@ namespace Tomos
         {
             static_assert( std::is_base_of_v<TComponent, T>, "T must derive from TComponent" );
             if ( m_ecs != nullptr ) m_ecs->destroyComponent( *this, *p_component );
-            m_components.erase( std::remove( m_components.begin(), m_components.end(), static_cast<TComponent*>( p_component ) ),
-                                m_components.end() );
+            m_components.erase( std::remove( m_components.begin(), m_components.end(), static_cast<TComponent*>( p_component ) ), m_components.end() );
             if ( m_store != nullptr ) m_store->destroyComponent( p_component );
         }
 

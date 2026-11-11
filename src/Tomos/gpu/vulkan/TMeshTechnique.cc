@@ -81,7 +81,7 @@ namespace Tomos
             VkPipelineRasterizationStateCreateInfo raster{};
             raster.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
             raster.polygonMode = VK_POLYGON_MODE_FILL;
-            // Cull mode is dynamic — set per draw from material->doubleSided().
+            // Cull mode is dynamic - set per draw from material->doubleSided().
             raster.cullMode  = VK_CULL_MODE_BACK_BIT;
             raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
             raster.lineWidth = 1.0f;
@@ -136,12 +136,14 @@ namespace Tomos
         if ( p_desc.m_createOpaque )
         {
             createVariant( p_ctx, p_desc.m_staticVertSpv, p_desc.m_fragSpv, false, false, true, p_desc.m_label, p_out.m_opaque );
-            createVariant( p_ctx, p_desc.m_skinnedVertSpv, p_desc.m_fragSpv, true, false, true, p_desc.m_label, p_out.m_skinnedOpaque );
+            if ( p_desc.m_skinnedVertSpv != nullptr )
+                createVariant( p_ctx, p_desc.m_skinnedVertSpv, p_desc.m_fragSpv, true, false, true, p_desc.m_label, p_out.m_skinnedOpaque );
         }
         if ( p_desc.m_createBlend )
         {
             createVariant( p_ctx, p_desc.m_staticVertSpv, p_desc.m_fragSpv, false, true, false, p_desc.m_label, p_out.m_blend );
-            createVariant( p_ctx, p_desc.m_skinnedVertSpv, p_desc.m_fragSpv, true, true, false, p_desc.m_label, p_out.m_skinnedBlend );
+            if ( p_desc.m_skinnedVertSpv != nullptr )
+                createVariant( p_ctx, p_desc.m_skinnedVertSpv, p_desc.m_fragSpv, true, true, false, p_desc.m_label, p_out.m_skinnedBlend );
         }
     }
 }  // namespace Tomos

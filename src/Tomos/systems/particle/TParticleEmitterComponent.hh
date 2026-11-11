@@ -4,12 +4,14 @@
 #include <cstdint>
 #include <glm/glm.hpp>
 
+#include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/asset/TAssetHandles.hh"
 #include "Tomos/util/reflect/TReflectAttr.hh"
 
 namespace Tomos
 {
+    class TVkGpu;
     class TVkImage;
 
     class TOMOS_ANN( Reflect::ComponentMeta{ "particleEmitter", "Particle Emitter" } ) TParticleEmitterComponent : public TComponent
@@ -33,11 +35,16 @@ namespace Tomos
 
         TOMOS_ANN( Reflect::UiRange{ -20.0f, 5.0f } ) float m_gravity = -2.0f;
 
-        TOMOS_ANN( Reflect::Skip{} ) const TVkImage* m_texture = nullptr;
+        TOMOS_ANN( Reflect::Flatten{} ) TBagAnimatedTextureRef m_animRef {};
+
         TOMOS_ANN( Reflect::UiLabel{ "UV min" } ) glm::vec2 m_uvMin = { 0.0f, 0.0f };
         TOMOS_ANN( Reflect::UiLabel{ "UV max" } ) glm::vec2 m_uvMax = { 1.0f, 1.0f };
 
-        TOMOS_ANN( Reflect::Skip{} ) TBagAnimatedTextureRef m_animRef{};
+        TOMOS_ANN( Reflect::Skip{} ) const TVkImage* m_texture = nullptr;
+
+        void syncSaveRefs( const TSceneResourceBag& p_bag ) { p_bag.fillAnimRefFromImage( m_animRef, m_texture ); }
+
+        void rebind( TSceneResourceBag& p_bag, TVkGpu& p_gpu ) { p_bag.bindTexture( p_gpu, m_texture, m_animRef ); }
 
         void burst( uint32_t p_count ) { m_pendingBurst += p_count; }
 

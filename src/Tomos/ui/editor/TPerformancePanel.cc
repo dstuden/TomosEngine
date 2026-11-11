@@ -78,7 +78,7 @@ namespace Tomos
         if ( ImGui::CollapsingHeader( "GPU", ImGuiTreeNodeFlags_DefaultOpen ) )
         {
             if ( !d.gpuValid )
-                ImGui::TextDisabled( "Waiting for timestamp results…" );
+                ImGui::TextDisabled( "Waiting for timestamp results..." );
             else
             {
                 float total = 0.0f;

@@ -19,6 +19,8 @@
 namespace Tomos
 {
     class TVkClusteredRenderer;
+    class TVkMaterial;
+    struct TVkMaterialDesc;
 
     inline constexpr uint32_t g_kFramesInFlight = 3;
 
@@ -48,7 +50,7 @@ namespace Tomos
     {
         VkCommandBuffer        m_cmd      = VK_NULL_HANDLE;
         VkFence                m_fence    = VK_NULL_HANDLE;
-        VkSemaphore            m_signal   = VK_NULL_HANDLE;  // upload → render dependency
+        VkSemaphore            m_signal      = VK_NULL_HANDLE;  // upload -> render dependency
         bool                   m_inFlight = false;
         bool                   m_semSignaled = false;  // binary sem signaled, not yet waited
         TVkBuffer              m_ring;
@@ -67,13 +69,14 @@ namespace Tomos
     class TVkGpu
     {
     public:
-        explicit TVkGpu( GLFWwindow* p_window, bool p_validation = true );
+        // p_msaaSamples: requested MSAA; the renderer picks the highest supported count <= it.
+        explicit TVkGpu( GLFWwindow* p_window, bool p_validation = true, uint32_t p_msaaSamples = 4 );
         ~TVkGpu();
 
         TVkGpu( const TVkGpu& )            = delete;
         TVkGpu& operator=( const TVkGpu& ) = delete;
 
-        // User-facing swapchain present policy → VkPresentModeKHR with fallbacks.
+        // User-facing swapchain present policy -> VkPresentModeKHR with fallbacks.
         enum class TSwapchainPresentPolicy
         {
             Fifo,
@@ -152,7 +155,7 @@ namespace Tomos
         [[nodiscard]] TVkFrameData& currentFrame() { return m_frames[ m_frameIndex ]; }
         [[nodiscard]] TVkFrameData& frameData( uint32_t p_index ) { return m_frames[ p_index ]; }
         [[nodiscard]] uint32_t currentFrameIndex() const { return m_frameIndex; }
-        // Last submitted FIF slot — safe to sample while the next frame records/writes.
+        // Last submitted FIF slot - safe to sample while the next frame records/writes.
         [[nodiscard]] uint32_t lastCompletedFrameIndex() const
         {
             return ( m_frameIndex + g_kFramesInFlight - 1 ) % g_kFramesInFlight;
@@ -166,11 +169,16 @@ namespace Tomos
         // Overlays must skip recording when false (e.g. swapchain just rebuilt).
         [[nodiscard]] bool frameOpen() const { return m_frameOpen; }
 
+        [[nodiscard]] uint32_t requestedMsaaSamples() const { return m_requestedMsaa; }
+
+        // True for the first UI pass this frame (it may clear); later UI passes must load.
+        [[nodiscard]] bool consumeFirstUiSwapchainPass();
+
         void immediateSubmit( const auto& p_fn ) const { VkUtil::immediateSubmit( m_device, m_uploadPool, m_graphicsQueue, p_fn ); }
 
         // Record many copies into one submit. Nested uploadBuffer/uploadImage/
         // updateImage while a batch is open queue into it. endUploadBatch() is a
-        // no-op submit when nothing was recorded; otherwise inserts a TRANSFER→
+        // no-op submit when nothing was recorded; otherwise inserts a TRANSFER->
         // consume barrier for buffer copies and submits without waiting.
         void beginUploadBatch();
         void endUploadBatch();
@@ -179,12 +187,14 @@ namespace Tomos
         void uploadBuffer( TVkBuffer& p_dst, const void* p_data, size_t p_size );
         void uploadImage( TVkImage& p_dst, const void* p_pixels, uint32_t p_width, uint32_t p_height );
 
-        // Re-upload mip 0 of an existing sampled image (SHADER_READ_ONLY → TRANSFER_DST → copy → SHADER_READ_ONLY).
+        // Re-upload mip 0 of an existing sampled image (SHADER_READ_ONLY -> TRANSFER_DST -> copy -> SHADER_READ_ONLY).
         // Requires mipLevels == 1 (animated textures). Batches with beginUploadBatch when open.
         void updateImage( TVkImage& p_dst, const void* p_pixels, uint32_t p_width, uint32_t p_height );
 
         [[nodiscard]] const TVkImage& defaultTexture() const { return m_defaultTexture; }
-        // Device sentinel — not bag-owned.
+
+        [[nodiscard]] std::unique_ptr<TVkMaterial> createMaterial( const TVkMaterialDesc& p_desc );
+        // Device sentinel - not bag-owned.
         [[nodiscard]] const TVkImage& missingTexture() const { return m_missingTexture; }
 
         [[nodiscard]] TVkClusteredRenderer* renderer() const { return m_renderer.get(); }
@@ -275,10 +285,12 @@ namespace Tomos
         TVkImage    m_defaultTexture;
         TVkImage    m_missingTexture;
 
-        bool     m_validation          = false;
-        bool     m_swapchainDirty      = false;
-        bool     m_renderExtentDirty   = false;
-        uint32_t m_pendingRenderWidth  = 0;
-        uint32_t m_pendingRenderHeight = 0;
+        bool     m_validation           = false;
+        uint32_t m_requestedMsaa        = 4;
+        bool     m_swapchainDirty       = false;
+        bool     m_renderExtentDirty    = false;
+        bool     m_firstUiSwapchainPass = true;
+        uint32_t m_pendingRenderWidth   = 0;
+        uint32_t m_pendingRenderHeight  = 0;
     };
 }  // namespace Tomos

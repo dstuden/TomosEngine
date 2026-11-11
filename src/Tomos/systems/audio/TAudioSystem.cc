@@ -3,6 +3,7 @@
 #include <cstring>
 #include <miniaudio.h>
 
+#include "Tomos/core/ecs/TECS.hh"
 #include "Tomos/core/scene/TSceneNode.hh"
 #include "Tomos/systems/camera/TCameraSystem.hh"
 #include "Tomos/util/logger/TLogger.hh"
@@ -47,7 +48,6 @@ namespace Tomos
         m_ready  = true;
         ma_engine_listener_set_world_up( engine, 0, 0.0f, 1.0f, 0.0f );
         ma_engine_set_volume( engine, m_masterVolume );
-        TLOG_INFO() << "[TAudioSystem] Audio engine ready";
     }
 
     TAudioSystem::~TAudioSystem()
@@ -73,6 +73,8 @@ namespace Tomos
         }
         m_ready = false;
     }
+
+    void TAudioSystem::bind( const TSystemContext& p_ctx ) { m_cameras = p_ctx.m_ecs != nullptr ? p_ctx.m_ecs->maybeGetSystem<TCameraSystem>() : nullptr; }
 
     void TAudioSystem::clearClipCache()
     {
@@ -184,7 +186,7 @@ namespace Tomos
         auto it = m_voices.find( p_comp );
         if ( it == m_voices.end() || !it->second || !it->second->m_inited ) return;
 
-        // Spatialization is a create-time flag — recreate the voice on live toggle.
+        // Spatialization is a create-time flag - recreate the voice on live toggle.
         if ( it->second->m_spatialized != p_comp->m_spatial )
         {
             destroyVoice( p_comp );
@@ -306,7 +308,8 @@ namespace Tomos
         TSceneNode* camNode = m_cameras->activeCameraNode();
         if ( camNode == nullptr ) return;
 
-        const glm::mat4& world = camNode->m_transform.getGlobalMatrix();
+        // scripts may move the camera in lateUpdate
+        const glm::mat4  world = camNode->worldMatrix();
         const glm::vec3  pos   = glm::vec3( world[ 3 ] );
         const glm::vec3  fwd   = -glm::normalize( glm::vec3( world[ 2 ] ) );
         const glm::vec3  up    = glm::normalize( glm::vec3( world[ 1 ] ) );

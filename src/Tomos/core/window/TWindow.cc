@@ -42,11 +42,7 @@ namespace Tomos
         return Reflect::enumParseLowerOr<TWindowMode>( p_s, TWindowMode::Windowed );
     }
 
-    const char* TWindow::windowModeToString( TWindowMode p_mode )
-    {
-        const auto name = Reflect::enumNameLower( p_mode );
-        return name.empty() ? "windowed" : name.data();
-    }
+    const char* TWindow::windowModeToString( TWindowMode p_mode ) { return Reflect::enumNameLowerOr( p_mode, "windowed" ).data(); }
 
     void TWindow::setDefaultWindowIcon()
     {
@@ -109,7 +105,7 @@ namespace Tomos
 
         glfwSetErrorCallback( []( int p_error, const char* p_description ) { TLOG_ERROR() << "GLFW Error (" << p_error << "): " << p_description; } );
 
-        // Logical size for UI/config — does not drive the swapchain.
+        // Logical size for UI/config - does not drive the swapchain.
         glfwSetWindowSizeCallback( m_window,
                                    []( GLFWwindow* p_window, int p_width, int p_height )
                                    {

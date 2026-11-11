@@ -9,6 +9,8 @@
 
 #include "Tomos/gpu/vulkan/TVkBuffer.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
+#include "Tomos/gpu/vulkan/TVkMaterial.hh"
+#include "Tomos/systems/asset/TAssetSystem.hh"
 
 namespace Tomos::TMeshPrimitives
 {
@@ -56,7 +58,7 @@ namespace Tomos::TMeshPrimitives
                 p_gpu.uploadBuffer( *p_mesh.m_texCoord, uv.data(), sz );
             }
             {
-                // Flat tangent fallback — forward pipeline always binds a tangent stream.
+                // Flat tangent fallback - forward pipeline always binds a tangent stream.
                 std::vector<glm::vec4> tan( p_verts.size(), glm::vec4( 1.0f, 0.0f, 0.0f, 1.0f ) );
                 const size_t           sz = tan.size() * sizeof( glm::vec4 );
                 p_mesh.m_tangent          = std::make_unique<TVkBuffer>( p_gpu.device(), p_gpu.physDevice(), sz, TBufUsage::Vertex | TBufUsage::CopyDst );
@@ -164,5 +166,21 @@ namespace Tomos::TMeshPrimitives
         auto mesh = std::make_unique<TVkMesh>();
         uploadMesh( p_gpu, *mesh, verts, indices );
         return mesh;
+    }
+
+    TGpuAsset* boxAsset( TVkGpu& p_gpu, TAssetSystem& p_assets, const std::string& p_name, const TVkMaterialDesc& p_material )
+    {
+        if ( TGpuAsset* existing = p_assets.maybeGetAsset( p_name ) ) return existing;
+
+        TVkMaterialDesc material = p_material;
+        if ( material.m_baseTexture == nullptr ) material.m_baseTexture = &p_gpu.defaultTexture();
+
+        auto asset    = std::make_unique<TGpuAsset>();
+        asset->m_name = p_name;
+        asset->m_meshes.push_back( makeBox( p_gpu ) );
+        asset->m_materials.push_back( p_gpu.createMaterial( material ) );
+        TGpuAsset* registered = p_assets.registerAsset( asset, &p_gpu );
+        if ( registered == nullptr ) p_assets.discardUnregistered( std::move( asset ), &p_gpu );
+        return registered;
     }
 }  // namespace Tomos::TMeshPrimitives

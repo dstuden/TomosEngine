@@ -6,7 +6,6 @@
 namespace Tomos
 {
     // Engine scene runtime: registers default systems, ticks ECS, populates GPU, renders.
-    // Game apps subclass for setup (spawn / hooks) only — not for frame orchestration.
     class TSceneLayer : public TLayer
     {
     public:
@@ -27,6 +26,8 @@ namespace Tomos
         }
 
         static void registerDefaultSystems( TScene& p_scene );
+        // Register default systems, activate, then run onSystemsReady (once per scene).
+        static void startScene( TScene& p_scene );
 
     private:
         float m_lastDt = 0.0f;

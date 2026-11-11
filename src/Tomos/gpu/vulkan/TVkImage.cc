@@ -58,7 +58,7 @@ namespace Tomos
         imgInfo.extent        = { m_width, m_height, 1 };
         imgInfo.mipLevels     = m_mipLevels;
         imgInfo.arrayLayers   = p_desc.m_layers;
-        imgInfo.samples       = VK_SAMPLE_COUNT_1_BIT;
+        imgInfo.samples       = p_desc.m_samples;
         imgInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
         imgInfo.usage         = imgUsage;
         imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;

@@ -1,14 +1,17 @@
 #pragma once
 
-// CPU ↔ GPU frame types — layouts must match shader std140/std430.
+// CPU <-> GPU frame types - layouts must match shader std140/std430.
 
 #include <cstddef>
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <optional>
 #include <vector>
 
 #include "Tomos/gpu/TBillboardMode.hh"
+#include "Tomos/gpu/TColorGrade.hh"
 #include "Tomos/gpu/TRenderLimits.hh"
+#include "Tomos/util/math/TFrustum.hh"
 
 namespace Tomos
 {
@@ -20,8 +23,8 @@ namespace Tomos
     enum class TDebugView : uint32_t
     {
         None         = 0,
-        ClusterGrid  = 1,  // hashed color per froxel — shows the cluster frustums
-        LightHeatmap = 2,  // lights-per-cluster heatmap (blue → green → red)
+        ClusterGrid  = 1,  // hashed color per froxel - shows the cluster frustums
+        LightHeatmap = 2,  // lights-per-cluster heatmap (blue -> green -> red)
         DepthSlices  = 3,  // color by logarithmic Z slice only
     };
 
@@ -36,6 +39,7 @@ namespace Tomos
         glm::vec4  m_screenFar;  // xy = viewport size in px, z = far plane, w = light count
         glm::uvec4 m_clusterGrid;  // xyz = cluster grid dims, w = max lights per cluster
         glm::uvec4 m_debug;  // x = TDebugView, yzw unused
+        glm::vec4  m_ambient{ 0.0f };  // rgb = sum of Ambient lights, w unused
         float      m_time{ 0.0f };  // sim elapsed seconds (animated shaders)
         float      m_padTime[ 3 ]{ 0.0f, 0.0f, 0.0f };
     };
@@ -62,9 +66,12 @@ namespace Tomos
         float     m_maxRange;
         float     m_innerCone;  // cos(inner half-angle)
         float     m_outerCone;  // cos(outer half-angle)
-        int32_t   m_shadowMap;  // base layer in the shadow-map array, or -1 (point: +0..+5 faces)
-        float     m_pad2[ 3 ]{ 0.0f, 0.0f, 0.0f };
-        glm::mat4 m_vp;  // light view-projection for spot/dir shadow lookup (unused for point)
+        int32_t   m_shadowMap;  // base shadow-map layer, -1 = none
+        int32_t   m_cascadeCount{ 0 };  // 0 = none / point, 1 = spot, N = directional CSM
+        float     m_pad3{ 0.0f };
+        float     m_pad4{ 0.0f };
+        glm::vec4 m_cascadeSplits{ 0.0f };  // positive view-space far of each cascade (xyzw = 0..3)
+        glm::mat4 m_cascadeVP[ 4 ];  // spot uses [0]; directional fills [0..count)
     };
 
     struct TLightCell
@@ -80,13 +87,15 @@ namespace Tomos
         uint32_t           m_instanceOffset{};
         uint32_t           m_instanceCount{};
         bool               m_castShadow{};
-        // False when the camera frustum culled this draw — skipped by the
+        // False when the camera frustum culled this draw - skipped by the
         // forward pass but still rendered into shadow maps (off-screen
         // geometry must keep casting shadows into the visible scene).
         bool m_visible = true;
         // True only when this draw has a non-empty bone palette and the mesh
-        // has joint/weight buffers — shadow and forward both key off this.
+        // has joint/weight buffers - shadow and forward both key off this.
         bool m_skinned = false;
+        // World bounds of all instances; invalid = unknown (never culled).
+        TAABB m_bounds = TAABB::invalid();
     };
 
     struct alignas( 16 ) TSpriteData
@@ -99,15 +108,26 @@ namespace Tomos
         uint32_t  m_mode;  // TBillboardMode
         float     m_alphaCutoff;
         glm::vec4 m_color;
+        uint32_t  m_shadowMode;  // TSpriteShadowMode (None: skipped by the shadow pass)
+        float     m_shadowContactRadius;  // fraction of width; 0 = no contact disc
+        float     m_shadowAlphaCutoff;
+        uint32_t  m_textureIndex{ 0 };  // bindless slot (TVkTextureTable); 0 = default texture
+        glm::vec2 m_partOffset{ 0.0f };  // quad centre offset from m_position, billboard space
+        float     m_layerBias{ 0.0f };  // depth offset toward the camera
+        float     m_emissive{ 0.0f };  // 0 = lit by ambient + lights, 1 = fullbright
     };
+    // Layout is mirrored by `struct Sprite` in shaders/common/sprite.glsl (std430).
+    static_assert( sizeof( TSpriteData ) == 96 );
+    static_assert( offsetof( TSpriteData, m_partOffset ) == 80 );
+    static_assert( offsetof( TSpriteData, m_color ) == 48 );
+    static_assert( offsetof( TSpriteData, m_shadowMode ) == 64 );
 
-    // Same-texture run in m_sprites (cutout batches first, then blend).
+    // Contiguous run in m_sprites drawn with one instanced call.
     struct TSpriteBatch
     {
-        const TVkImage* m_texture;
-        uint32_t        m_offset;
-        uint32_t        m_count;
-        bool            m_blend;
+        uint32_t m_offset;
+        uint32_t m_count;
+        bool     m_blend;
     };
 
     // GPU particle (persistent pool; written by particle_sim.comp, read by particle.vert).
@@ -198,7 +218,7 @@ namespace Tomos
 
     struct TFrameState
     {
-        // Identity until the first TCameraSystem::populate — consumers
+        // Identity until the first TCameraSystem::populate - consumers
         // (frustum culling, UBO upload) must not read garbage on frame 0.
         glm::mat4                  m_viewProj{ 1.0f };
         glm::mat4                  m_view{ 1.0f };
@@ -209,6 +229,8 @@ namespace Tomos
         float                      m_near{ 0.1f };
         float                      m_far{ 1000.0f };
         float                      m_time{ 0.0f };  // sim elapsed (TTime::elapsed)
+        glm::vec3                  m_ambient{ 0.0f };  // sum of Ambient lights (TLightSystem)
+        std::optional<TColorGrade> m_grade;  // scene grade (TColorGradeSystem); unset = tonemap's own
         float                      m_dt{ 0.0f };  // wall-clock frame dt (post / temporal)
         float                      m_particleDt{ 0.0f };  // sim step for GPU particles
         TDebugView                 m_debugMode{ TDebugView::None };
@@ -220,8 +242,10 @@ namespace Tomos
         std::vector<TLightData>    m_lights;
         std::vector<TSpriteData>   m_sprites;
         std::vector<TSpriteBatch>  m_spriteBatches;
+        // Shadow batches into m_sprites: visible casters, then off-screen casters.
+        std::vector<TSpriteBatch>  m_shadowSpriteBatches;
         std::vector<TEmitterData>  m_emitters;
-        // Stable particle texture slots (index 0 = nullptr → default white).
+        // Stable particle texture slots (index 0 = nullptr -> default white).
         // Copied from TParticleSystem each frame for the additive draw binds.
         std::vector<const TVkImage*> m_particleTextures;
     };

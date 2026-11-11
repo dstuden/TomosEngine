@@ -60,7 +60,7 @@ namespace Tomos
             const float dz = std::abs( p_deadzone );
             if ( dz <= 0.0f ) return p_value;
             if ( std::abs( p_value ) < dz ) return 0.0f;
-            // Remap so |v|==dz → 0 and |v|==1 → ±1.
+            // Remap so |v|==dz -> 0 and |v|==1 -> +/-1.
             const float sign = p_value < 0.0f ? -1.0f : 1.0f;
             return sign * ( std::abs( p_value ) - dz ) / ( 1.0f - dz );
         }

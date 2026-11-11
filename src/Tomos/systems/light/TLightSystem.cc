@@ -1,6 +1,7 @@
 #include "Tomos/systems/light/TLightSystem.hh"
 
 #include <algorithm>
+#include <array>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <utility>
@@ -9,6 +10,7 @@
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/util/logger/TLogger.hh"
+#include "Tomos/util/math/TDirShadow.hh"
 #include "Tomos/util/math/TPointShadow.hh"
 #include "Tomos/util/math/TProjection.hh"
 #include "Tomos/util/memory/TArenaAllocator.hh"
@@ -27,9 +29,7 @@ namespace Tomos
     void TLightSystem::populate( TFrameState& p_state ) const
     {
         p_state.m_lights.clear();
-
-        constexpr float kDirShadowHalfSize = 40.0f;
-        constexpr float kDirShadowDepth    = 120.0f;
+        p_state.m_ambient = glm::vec3( 0.0f );
 
         uint32_t nextShadowSlot   = 0;
         bool     truncatedLights  = false;
@@ -41,12 +41,19 @@ namespace Tomos
         TArenaVector<TLightEntry> ordered{ TArenaAllocator<TLightEntry>( arena ) };
         ordered.reserve( m_lights.size() );
         for ( const auto& entry : m_lights ) ordered.push_back( entry );
-        std::sort( ordered.begin(), ordered.end(),
-                   []( const TLightEntry& p_a, const TLightEntry& p_b ) { return p_a.second->m_id < p_b.second->m_id; } );
+        std::sort( ordered.begin(), ordered.end(), []( const TLightEntry& p_a, const TLightEntry& p_b ) { return p_a.second->m_id < p_b.second->m_id; } );
+
+        const float shadowFar = dirShadowFar( p_state.m_far );
 
         for ( const auto& [ lc, node ] : ordered )
         {
             if ( lc->m_intensity <= 0.0f || glm::dot( lc->m_color, lc->m_color ) <= 0.0f ) continue;
+
+            if ( lc->m_type == TLightType::Ambient )
+            {
+                p_state.m_ambient += lc->m_color * lc->m_intensity;
+                continue;
+            }
 
             if ( p_state.m_lights.size() >= g_kMaxLights )
             {
@@ -57,14 +64,14 @@ namespace Tomos
             const glm::mat4& world = node->m_transform.getGlobalMatrix();
 
             TLightData data{};
-            data.m_position  = glm::vec3( world[ 3 ] );
-            data.m_color     = lc->m_color;
-            data.m_intensity = lc->m_intensity;
-            data.m_maxRange  = lc->m_maxRange;
-            data.m_innerCone = glm::cos( lc->m_innerCone );
-            data.m_outerCone = glm::cos( lc->m_outerCone );
-            data.m_shadowMap = -1;
-            data.m_vp        = glm::mat4( 1.0f );
+            data.m_position     = glm::vec3( world[ 3 ] );
+            data.m_color        = lc->m_color;
+            data.m_intensity    = lc->m_intensity;
+            data.m_maxRange     = lc->m_maxRange;
+            data.m_innerCone    = glm::cos( lc->m_innerCone );
+            data.m_outerCone    = glm::cos( lc->m_outerCone );
+            data.m_shadowMap    = -1;
+            data.m_cascadeCount = 0;
 
             switch ( lc->m_type )
             {
@@ -82,36 +89,54 @@ namespace Tomos
                     data.m_type      = 2;
                     data.m_direction = glm::normalize( glm::vec3( world * glm::vec4( 0.0f, 0.0f, -1.0f, 0.0f ) ) );
                     break;
+
+                case TLightType::Ambient:  // accumulated above
+                    break;
             }
 
-            // Assign shadow-map array layer(s).  Point lights take six consecutive
-            // faces; spot / directional take one.  Face VPs are rebuilt in the
-            // shadow pass / forward shader (see TPointShadow.hh).
+            // Shadow-map layers: point 6 faces, directional one per cascade, spot 1.
             if ( lc->m_castShadow )
             {
-                const uint32_t slotsNeeded = ( lc->m_type == TLightType::Point ) ? g_kPointShadowFaces : 1u;
+                uint32_t slotsNeeded = 1u;
+                if ( lc->m_type == TLightType::Point )
+                    slotsNeeded = g_kPointShadowFaces;
+                else if ( lc->m_type == TLightType::Directional )
+                    slotsNeeded = g_kDirShadowCascades;
+
                 if ( nextShadowSlot + slotsNeeded <= g_kMaxShadowMaps )
                 {
                     data.m_shadowMap = static_cast<int32_t>( nextShadowSlot );
                     nextShadowSlot += slotsNeeded;
 
-                    if ( lc->m_type != TLightType::Point )
+                    if ( lc->m_type == TLightType::Directional )
+                    {
+                        std::array<float, g_kDirShadowCascades> splits{};
+                        dirShadowComputeSplits( p_state.m_near, shadowFar, splits );
+
+                        data.m_cascadeCount  = static_cast<int32_t>( g_kDirShadowCascades );
+                        data.m_cascadeSplits = glm::vec4( splits[ 0 ], splits[ 1 ], splits[ 2 ], splits[ 3 ] );
+
+                        float cascadeNear = p_state.m_near;
+                        for ( uint32_t i = 0; i < g_kDirShadowCascades; ++i )
+                        {
+                            data.m_cascadeVP[ i ] = dirShadowCascadeVP( data.m_direction, p_state.m_viewInv, p_state.m_proj, cascadeNear, splits[ i ] );
+                            cascadeNear           = splits[ i ];
+                        }
+                    }
+                    else if ( lc->m_type == TLightType::Spot )
                     {
                         // Avoid a degenerate view matrix when the light points straight up/down.
                         const glm::vec3 up        = glm::abs( data.m_direction.y ) > 0.99f ? glm::vec3( 0.0f, 0.0f, 1.0f ) : glm::vec3( 0.0f, 1.0f, 0.0f );
                         const glm::mat4 lightView = glm::lookAt( data.m_position, data.m_position + data.m_direction, up );
 
-                        glm::mat4 lightProj;
-                        if ( lc->m_type == TLightType::Directional )
-                        {
-                            lightProj = orthoVk( -kDirShadowHalfSize, kDirShadowHalfSize, -kDirShadowHalfSize, kDirShadowHalfSize, 0.1f, kDirShadowDepth );
-                        }
-                        else  // Spot — perspective frustum matching the outer cone.
-                        {
-                            lightProj = perspectiveVk( 2.0f * lc->m_outerCone, 1.0f, 0.1f, glm::max( lc->m_maxRange, 1.0f ) );
-                        }
+                        // keep far/near small so D32 keeps precision
+                        const float     farZ      = glm::max( lc->m_maxRange, 1.0f );
+                        const float     nearZ     = glm::clamp( farZ / 200.0f, 0.1f, 5.0f );
+                        const glm::mat4 lightProj = perspectiveVk( 2.0f * lc->m_outerCone, 1.0f, nearZ, farZ );
 
-                        data.m_vp = lightProj * lightView;
+                        data.m_cascadeCount    = 1;
+                        data.m_cascadeVP[ 0 ]  = lightProj * lightView;
+                        data.m_cascadeSplits.x = farZ;
                     }
                 }
                 else
@@ -123,7 +148,7 @@ namespace Tomos
             p_state.m_lights.push_back( data );
         }
 
-        if ( truncatedLights ) TLOG_WARN() << "[TLightSystem] Light cap reached (" << g_kMaxLights << ") — dropping remaining lights";
-        if ( truncatedShadows ) TLOG_WARN() << "[TLightSystem] Shadow map slots full (" << g_kMaxShadowMaps << ") — extra casters have no shadow";
+        if ( truncatedLights ) TLOG_WARN_ONCE() << "[TLightSystem] Light cap reached (" << g_kMaxLights << ") - dropping remaining lights";
+        if ( truncatedShadows ) TLOG_WARN_ONCE() << "[TLightSystem] Shadow map slots full (" << g_kMaxShadowMaps << ") - extra casters have no shadow";
     }
 }  // namespace Tomos

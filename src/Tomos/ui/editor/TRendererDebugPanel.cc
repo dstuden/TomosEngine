@@ -10,12 +10,13 @@
 #include "Tomos/gpu/vulkan/post/TPostFog.hh"
 #include "Tomos/gpu/vulkan/post/TPostTonemap.hh"
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
+#include "Tomos/systems/light/TLightComponent.hh"
 #include "Tomos/util/reflect/TReflectEnum.hh"
 #include "Tomos/util/reflect/TReflectImGui.hh"
 
 namespace Tomos
 {
-    void TRendererDebugPanel::draw( TSceneEditorContext& /*p_ctx*/, float /*p_dt*/ )
+    void TRendererDebugPanel::draw( TSceneEditorContext& p_ctx, float /*p_dt*/ )
     {
         auto* gpu = TApplication::get().gpu();
         if ( gpu == nullptr ) return;
@@ -88,6 +89,7 @@ namespace Tomos
         for ( const auto& l : state.m_lights )
             if ( l.m_shadowMap >= 0 ) ++shadowCasters;
         ImGui::Text( "Shadow maps: %d / %u", shadowCasters, g_kMaxShadowMaps );
+        ImGui::Checkbox( "Overlay lights", &p_ctx.m_overlayLights );
 
         if ( ImGui::CollapsingHeader( "Lights" ) )
         {
@@ -106,14 +108,18 @@ namespace Tomos
                     ImGui::TableNextColumn();
                     ImGui::Text( "%zu", i );
                     ImGui::TableNextColumn();
-                    const int t = static_cast<int>( l.m_type );
-                    ImGui::TextUnformatted( t == 0 ? "Point" : ( t == 1 ? "Dir" : "Spot" ) );
+                    ImGui::TextUnformatted( Reflect::enumNameCStrOr( static_cast<TLightType>( l.m_type ), "?" ) );
                     ImGui::TableNextColumn();
                     ImGui::Text( "%.2f", l.m_intensity );
                     ImGui::TableNextColumn();
                     ImGui::Text( "%.1f", l.m_maxRange );
                     ImGui::TableNextColumn();
-                    ImGui::Text( "%d", l.m_shadowMap );
+                    if ( l.m_shadowMap < 0 )
+                        ImGui::TextUnformatted( "-" );
+                    else if ( l.m_cascadeCount > 1 )
+                        ImGui::Text( "%d..%d", l.m_shadowMap, l.m_shadowMap + l.m_cascadeCount - 1 );
+                    else
+                        ImGui::Text( "%d", l.m_shadowMap );
                 }
                 ImGui::EndTable();
             }
@@ -153,6 +159,7 @@ namespace Tomos
                 }
                 if ( auto* fog = renderer->postStack().find<TPostFog>() ) Reflect::editFields( *fog );
                 if ( auto* bloom = renderer->postStack().find<TPostBloom>() ) Reflect::editFields( *bloom );
+                if ( auto* tonemap = renderer->postStack().find<TPostTonemap>() ) Reflect::editFields( *tonemap );
             }
         }
 

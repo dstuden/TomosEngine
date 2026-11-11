@@ -4,7 +4,7 @@
 
 namespace Tomos
 {
-    // Sprite analogue of TMatAlpha (Cutout ≈ Mask).
+    // Sprite analogue of TMatAlpha (Cutout ~ Mask).
     enum class TSpriteAlphaMode : uint8_t
     {
         Cutout = 0,  // discard below cutoff, depth write; drawn with opaque

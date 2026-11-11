@@ -1,8 +1,8 @@
 #version 450
 
-// Texture × tint for additive particles.
+// Texture x tint for additive particles.
 // Slot 0 (default white) also applies a soft disc so nullptr textures still glow.
-// Color is NOT premultiplied — pipeline blends with SRC_ALPHA / ONE.
+// Color is NOT premultiplied - pipeline blends with SRC_ALPHA / ONE.
 
 layout( set = 1, binding = 0 ) uniform sampler2D tParticle;
 
@@ -32,6 +32,6 @@ void main()
 
     if ( a < k_alphaDiscard ) discard;
 
-    // Non-premultiplied RGB: blend (SRC_ALPHA, ONE) → dst + src.rgb * src.a.
+    // Non-premultiplied RGB: blend (SRC_ALPHA, ONE) -> dst + src.rgb * src.a.
     outColor = vec4( texel.rgb * vColor.rgb, a );
 }

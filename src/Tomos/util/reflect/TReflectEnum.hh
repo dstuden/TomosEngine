@@ -12,9 +12,25 @@ namespace Tomos::Reflect
     template<typename E>
     constexpr std::string_view enumName( E ) { return {}; }
     template<typename E>
-    constexpr std::string_view enumNameLower( E ) { return {}; }
+    constexpr std::string_view enumNameOr( E, std::string_view p_fallback )
+    {
+        return p_fallback;
+    }
     template<typename E>
-    constexpr std::optional<E> enumParseLower( std::string_view ) { return std::nullopt; }
+    constexpr std::string_view enumNameLower( E )
+    {
+        return {};
+    }
+    template<typename E>
+    constexpr std::string_view enumNameLowerOr( E, std::string_view p_fallback )
+    {
+        return p_fallback;
+    }
+    template<typename E>
+    constexpr std::optional<E> enumParseLower( std::string_view )
+    {
+        return std::nullopt;
+    }
     template<typename E>
     constexpr E enumParseLowerOr( std::string_view, E p_fallback ) { return p_fallback; }
     template<typename E>
@@ -27,6 +43,11 @@ namespace Tomos::Reflect
     consteval const char* enumImGuiItems() { return ""; }
     template<typename E>
     constexpr const char* enumNameCStr( E ) { return "?"; }
+    template<typename E>
+    constexpr const char* enumNameCStrOr( E, const char* p_fallback )
+    {
+        return p_fallback;
+    }
 }  // namespace Tomos::Reflect
 
 #else
@@ -65,6 +86,13 @@ namespace Tomos::Reflect
     }
 
     template<typename E>
+    constexpr std::string_view enumNameOr( E p_v, std::string_view p_fallback )
+    {
+        const auto name = enumName( p_v );
+        return name.empty() ? p_fallback : name;
+    }
+
+    template<typename E>
     constexpr std::string_view enumNameLower( E p_v )
     {
         template for ( constexpr auto e : enumerators<E>() )
@@ -72,6 +100,13 @@ namespace Tomos::Reflect
             if ( p_v == [:e:] ) return toLowerStatic( std::meta::identifier_of( e ) );
         }
         return {};
+    }
+
+    template<typename E>
+    constexpr std::string_view enumNameLowerOr( E p_v, std::string_view p_fallback )
+    {
+        const auto name = enumNameLower( p_v );
+        return name.empty() ? p_fallback : name;
     }
 
     template<typename E>
@@ -146,6 +181,16 @@ namespace Tomos::Reflect
             if ( p_v == [:e:] ) return std::define_static_string( std::meta::identifier_of( e ) );
         }
         return "?";
+    }
+
+    template<typename E>
+    constexpr const char* enumNameCStrOr( E p_v, const char* p_fallback )
+    {
+        template for ( constexpr auto e : enumerators<E>() )
+        {
+            if ( p_v == [:e:] ) return std::define_static_string( std::meta::identifier_of( e ) );
+        }
+        return p_fallback;
     }
 }  // namespace Tomos::Reflect
 

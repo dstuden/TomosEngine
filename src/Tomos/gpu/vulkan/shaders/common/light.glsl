@@ -12,11 +12,12 @@ struct Light
     float maxRange;
     float innerCone;  // cos(inner half-angle)
     float outerCone;  // cos(outer half-angle)
-    int   shadowMap;  // base layer, or -1 (point lights use base..base+5)
-    float _pad2;
+    int   shadowMap;  // base layer, or -1 (point: base..base+5, dir: base..base+cascades-1)
+    int   cascadeCount;  // 0 none/point, 1 spot, N directional CSM
     float _pad3;
     float _pad4;
-    mat4  vp;  // spot/dir shadow VP (unused for point)
+    vec4  cascadeSplits;  // positive view-space far of each cascade
+    mat4  cascadeVP[ 4 ];  // spot uses [0]; directional fills [0..count)
 };
 
 struct LightCell

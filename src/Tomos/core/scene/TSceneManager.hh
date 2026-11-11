@@ -9,7 +9,6 @@ namespace Tomos
 {
     using TSceneFactory = std::function<std::shared_ptr<TScene>()>;
 
-    // Hard scene replace — no inactive-scene stack.
     class TSceneManager
     {
     public:

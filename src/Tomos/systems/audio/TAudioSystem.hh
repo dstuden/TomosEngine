@@ -24,7 +24,7 @@ namespace Tomos
         TAudioSystem( const TAudioSystem& )            = delete;
         TAudioSystem& operator=( const TAudioSystem& ) = delete;
 
-        void setCameraSystem( TCameraSystem* p_cameras ) { m_cameras = p_cameras; }
+        void bind( const TSystemContext& p_ctx ) override;
 
         void componentCreated( TSceneNode& p_node, TComponent& p_component ) override;
         void componentDestroyed( TSceneNode& p_node, TComponent& p_component ) override;
@@ -35,7 +35,7 @@ namespace Tomos
         bool preload( const TAudioClip* p_clip );
         bool preloadPath( const std::string& p_path );
 
-        // Forward = view direction (local −Z). Usually driven from the active camera.
+        // Forward = view direction (local -Z). Usually driven from the active camera.
         void updateListener( const glm::vec3& p_position, const glm::vec3& p_forward, const glm::vec3& p_up );
 
         void                setMasterVolume( float p_volume );

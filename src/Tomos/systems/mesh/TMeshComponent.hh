@@ -7,6 +7,7 @@
 #include "Tomos/core/scene/TSceneNode.hh"
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/asset/TAssetHandles.hh"
+#include "Tomos/util/reflect/TReflectAttr.hh"
 
 namespace Tomos
 {
@@ -18,9 +19,11 @@ namespace Tomos
     class TSceneResourceBag;
 
     // Borrowed mesh/material from TAssetSystem (see TAssetHandles.hh).
-    class TMeshComponent : public TComponent
+    class TOMOS_ANN( Reflect::ComponentMeta{ "mesh", "Mesh" } ) TMeshComponent : public TComponent
     {
     public:
+        TMeshComponent() = default;
+
         TMeshComponent( const TVkMesh* p_mesh, const TVkMaterial* p_material, bool p_castShadow = true ) :
             m_mesh( p_mesh ), m_material( p_material ), m_castShadow( p_castShadow )
         {
@@ -32,20 +35,24 @@ namespace Tomos
         {
         }
 
-        TMeshAssetRef       m_ref{};
-        TResourceGeneration m_boundGeneration = 0;
-
-        const TVkMesh*     m_mesh       = nullptr;
-        const TVkMaterial* m_material   = nullptr;
-        bool               m_castShadow = true;
+        TOMOS_ANN( Reflect::Flatten{} ) TMeshAssetRef m_ref {};
+        bool m_castShadow = true;
 
         // Optional scene-bag texture overrides (GIF / WebP / video / static).
+        // Nested in JSON; legacy flat baseTexturePath / emissionTexturePath absorbed on load.
         TBagAnimatedTextureRef m_baseTextureOverride{};
         TBagAnimatedTextureRef m_emissionTextureOverride{};
-        const TVkImage*         m_baseOverrideImage     = nullptr;
-        const TVkImage*         m_emissionOverrideImage = nullptr;
+
+        TOMOS_ANN( Reflect::Skip{} ) TResourceGeneration m_boundGeneration   = 0;
+        TOMOS_ANN( Reflect::Skip{} ) const TVkMesh* m_mesh                   = nullptr;
+        TOMOS_ANN( Reflect::Skip{} ) const TVkMaterial* m_material           = nullptr;
+        TOMOS_ANN( Reflect::Skip{} ) const TVkImage* m_baseOverrideImage     = nullptr;
+        TOMOS_ANN( Reflect::Skip{} ) const TVkImage* m_emissionOverrideImage = nullptr;
 
         bool rebind( const TAssetSystem& p_assets );
+
+        // Fill m_ref from borrowed pointers when missing (scene save).
+        void syncSaveRefs( const TAssetSystem& p_assets );
 
         // Set asset ref + borrowed pointers + generation together (inspector / browser / load).
         void bind( TMeshAssetRef p_ref, const TVkMesh* p_mesh, const TVkMaterial* p_material, TResourceGeneration p_generation );
@@ -56,9 +63,10 @@ namespace Tomos
 
     struct TSkinJoint
     {
-        TSceneNode* m_node = nullptr;
-        TNodeHandle m_handle{};
-        glm::mat4   m_inverseBindMtx;
+        TOMOS_ANN( Reflect::JsonKey{ "nodeId" } ) TNodeHandle m_handle {};
+        TOMOS_ANN( Reflect::JsonKey{ "invBind" } ) glm::mat4 m_inverseBindMtx { 1.0f };
+
+        TOMOS_ANN( Reflect::Skip{} ) TSceneNode* m_node = nullptr;
 
         void bind( TSceneNode* p_node )
         {
@@ -87,10 +95,12 @@ namespace Tomos
         }
     };
 
-    // Bone matrices → TFrameState::m_bones via TMeshSystem::lateUpdate().
-    class TSkinnedMeshComponent : public TMeshComponent
+    // Bone matrices -> TFrameState::m_bones via TMeshSystem::lateUpdate().
+    class TOMOS_ANN( Reflect::ComponentMeta{ "skinnedMesh", "Skinned Mesh" } ) TSkinnedMeshComponent : public TMeshComponent
     {
     public:
+        TSkinnedMeshComponent() = default;
+
         TSkinnedMeshComponent( const TVkMesh* p_mesh, const TVkMaterial* p_material, std::vector<TSkinJoint> p_joints ) :
             TMeshComponent( p_mesh, p_material, true ), m_joints( std::move( p_joints ) )
         {
@@ -105,11 +115,12 @@ namespace Tomos
         }
 
         std::vector<TSkinJoint> m_joints;
-        std::vector<glm::mat4>  m_boneMatrices;
+
+        TOMOS_ANN( Reflect::Skip{} ) std::vector<glm::mat4> m_boneMatrices;
 
         // World-space cull sphere (mesh-node origin, radius covering joints).
-        // Written while resolving bones / from populate; < 0 ⇒ not yet computed.
-        mutable glm::vec3 m_cullCenter{ 0.0f };
-        mutable float     m_cullRadius = -1.0f;
+        // Written while resolving bones / from populate; < 0 => not yet computed.
+        TOMOS_ANN( Reflect::Skip{} ) mutable glm::vec3 m_cullCenter { 0.0f };
+        TOMOS_ANN( Reflect::Skip{} ) mutable float m_cullRadius = -1.0f;
     };
 }  // namespace Tomos

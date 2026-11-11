@@ -29,6 +29,11 @@ namespace Tomos
         return true;
     }
 
+    void TMeshComponent::syncSaveRefs( const TAssetSystem& p_assets )
+    {
+        if ( m_ref.empty() ) ( void ) p_assets.resolveMesh( m_mesh, m_material, m_ref );
+    }
+
     void TMeshComponent::bind( TMeshAssetRef p_ref, const TVkMesh* p_mesh, const TVkMaterial* p_material, TResourceGeneration p_generation )
     {
         m_ref             = std::move( p_ref );

@@ -59,6 +59,7 @@ namespace Tomos
         if ( p_child->m_store == nullptr && m_store != nullptr ) p_child->m_store = m_store;
 
         p_child->m_parent = this;
+        p_child->m_transform.setDirty();  // global depends on the new parent
         if ( m_ecs != nullptr ) p_child->attachComponents( *m_ecs );
         m_children.push_back( p_child );
         if ( m_store != nullptr ) m_store->bumpTopology();
@@ -155,12 +156,12 @@ namespace Tomos
 
     const TSceneNode* TSceneNode::findById( uint64_t p_id ) const { return const_cast<TSceneNode*>( this )->findById( p_id ); }
 
-    TSceneNode* TSceneNode::findByName( const std::string& p_name )
+    TSceneNode* TSceneNode::findByName( std::string_view p_name )
     {
-        return findIf( this, [ &p_name ]( const TSceneNode& p_n ) { return p_n.m_name == p_name; } );
+        return findIf( this, [ p_name ]( const TSceneNode& p_n ) { return p_n.m_name == p_name; } );
     }
 
-    const TSceneNode* TSceneNode::findByName( const std::string& p_name ) const { return const_cast<TSceneNode*>( this )->findByName( p_name ); }
+    const TSceneNode* TSceneNode::findByName( std::string_view p_name ) const { return const_cast<TSceneNode*>( this )->findByName( p_name ); }
 
     void TSceneNode::addComponent( std::unique_ptr<TComponent> p_component )
     {

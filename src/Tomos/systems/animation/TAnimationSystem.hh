@@ -16,7 +16,7 @@ namespace Tomos
     class TAnimationSystem : public TTypedSystem<TAnimatorComponent>
     {
     public:
-        void setAssets( TAssetSystem* p_assets ) { m_assets = p_assets; }
+        void bind( const TSystemContext& p_ctx ) override { m_assets = p_ctx.m_assets; }
 
         void componentCreated( TSceneNode& p_node, TComponent& p_component ) override;
         void componentDestroyed( TSceneNode& p_node, TComponent& p_component ) override;

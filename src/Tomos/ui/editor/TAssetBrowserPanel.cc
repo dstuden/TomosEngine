@@ -181,9 +181,16 @@ namespace Tomos
             TAudioClip* clip = p_ctx.m_bag->getOrCreateClip( p_path );
             p_ctx.m_scene->ecs().getSystem<TAudioSystem>().preload( clip );
             if ( auto* existing = p_node.findComponent<TAudioComponent>() )
-                existing->m_clip = clip;
+            {
+                existing->m_clipRef = TBagAudioRef{ p_path, clip != nullptr ? clip->m_name : std::string{} };
+                existing->m_clip    = clip;
+            }
             else
-                p_node.addComponent( std::make_unique<TAudioComponent>( clip ) );
+            {
+                auto audio       = std::make_unique<TAudioComponent>( clip );
+                audio->m_clipRef = TBagAudioRef{ p_path, clip != nullptr ? clip->m_name : std::string{} };
+                p_node.addComponent( std::move( audio ) );
+            }
             p_ctx.setStatus( "Assigned audio " + p_path );
             return true;
         }
@@ -260,7 +267,7 @@ namespace Tomos
 
         static char filterBuf[ 128 ] = {};
         ImGui::SetNextItemWidth( -1 );
-        ImGui::InputTextWithHint( "##assetFilter", "Filter…", filterBuf, sizeof( filterBuf ) );
+        ImGui::InputTextWithHint( "##assetFilter", "Filter...", filterBuf, sizeof( filterBuf ) );
         const std::string filter = filterBuf;
 
         auto matches = [ & ]( const std::string& p_s )

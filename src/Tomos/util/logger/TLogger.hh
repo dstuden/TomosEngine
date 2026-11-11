@@ -1,7 +1,6 @@
 #pragma once
 
 #include <deque>
-#include <iostream>
 #include <mutex>
 #include <source_location>
 #include <sstream>
@@ -123,6 +122,14 @@ namespace Tomos
 #define TLOG_INFO() Tomos::TLogLine( Tomos::TLogLevel::INFO )
 #define TLOG_WARN() Tomos::TLogLine( Tomos::TLogLevel::WARN )
 #define TLOG_ERROR() Tomos::TLogLine( Tomos::TLogLevel::ERROR )
+
+// Warn at most once per call site: TLOG_WARN_ONCE() << "...";
+#define TLOG_WARN_ONCE()                              \
+    if ( static bool s_tlogOnce = false; s_tlogOnce ) \
+    {                                                 \
+    }                                                 \
+    else if ( ( s_tlogOnce = true ) )                 \
+    TLOG_WARN()
 
 #ifndef TOMOS_DEBUG
 #define TOMOS_DEBUG 0

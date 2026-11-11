@@ -16,7 +16,8 @@ namespace Tomos
         if ( m_gpu == nullptr || m_scene == nullptr ) return;
 
         TSceneResourceBag& bag = m_scene->resources();
-        TECS&              ecs = m_scene->ecs();
+        if ( bag.animatedTextureCount() == 0 ) return;
+        TECS& ecs = m_scene->ecs();
 
         std::unordered_set<const TVkImage*> inUse;
 

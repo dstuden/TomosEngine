@@ -64,33 +64,32 @@ namespace Tomos
         return ait != m_animatedPaths.end() ? &ait->second : nullptr;
     }
 
-    TVkImage* TSceneResourceBag::loadImage( TVkGpu& p_gpu, const std::string& p_path )
+    void TSceneResourceBag::fillAnimRefFromImage( TBagAnimatedTextureRef& p_ref, const TVkImage* p_image ) const
+    {
+        if ( !p_ref.empty() || p_image == nullptr ) return;
+        if ( const std::string* path = findImagePath( p_image ) ) p_ref.m_path = *path;
+    }
+
+    TVkImage* TSceneResourceBag::loadImage( TVkGpu& p_gpu, const std::string& p_path, TTexAddr p_addr, bool p_required, TTexFilter p_filter )
     {
         if ( auto* existing = findImage( p_path ) ) return existing;
 
-        if ( m_failedImagePaths.contains( p_path ) ) return const_cast<TVkImage*>( &p_gpu.missingTexture() );
+        if ( m_failedImagePaths.contains( p_path ) ) return p_required ? const_cast<TVkImage*>( &p_gpu.missingTexture() ) : nullptr;
 
-        TRgbaPixels filePx = loadRgbaFile( p_path );
-        if ( !filePx )
+        auto image = createSampledImageFromFile( p_gpu, p_path, p_filter, p_addr );
+        if ( image == nullptr )
         {
-            TLOG_WARN() << "[TSceneResourceBag] Failed to load image: " << p_path << " — using missing texture";
             m_failedImagePaths.insert( p_path );
-            return const_cast<TVkImage*>( &p_gpu.missingTexture() );
+            if ( p_required )
+            {
+                TLOG_WARN() << "[TSceneResourceBag] Failed to load image: " << p_path << " - using missing texture";
+                return const_cast<TVkImage*>( &p_gpu.missingTexture() );
+            }
+            TLOG_WARN() << "[TSceneResourceBag] Optional image missing: " << p_path;
+            return nullptr;
         }
 
-        TVkImageDesc desc{};
-        desc.m_width     = static_cast<uint32_t>( filePx.m_width );
-        desc.m_height    = static_cast<uint32_t>( filePx.m_height );
-        desc.m_mipLevels = TVkImage::calcMipLevels( desc.m_width, desc.m_height );
-        desc.m_format    = TImgFormat::RGBA8Unorm;
-        desc.m_usage     = TImgUsage::CopySrc | TImgUsage::CopyDst | TImgUsage::Sampled;
-        desc.m_sampled   = true;
-        desc.m_addr      = TTexAddr::Clamp;
-
-        auto image = std::make_unique<TVkImage>( p_gpu.device(), p_gpu.physDevice(), desc );
-        p_gpu.uploadImage( *image, filePx.pixels(), desc.m_width, desc.m_height );
-
-        TLOG_INFO() << "[TSceneResourceBag] Loaded image " << p_path << " (" << filePx.m_width << "x" << filePx.m_height << ")";
+        TLOG_INFO() << "[TSceneResourceBag] Loaded image " << p_path << " (" << image->width() << "x" << image->height() << ")";
         return addImage( p_path, std::move( image ) );
     }
 
@@ -199,7 +198,7 @@ namespace Tomos
                 TVkImage*         img  = anim != nullptr ? anim->image() : nullptr;
                 if ( img == nullptr ) return const_cast<TVkImage*>( &p_gpu.missingTexture() );
                 ++it->second.m_refs;
-                // Shared instances share one playback clock — opts apply only at create
+                // Shared instances share one playback clock - opts apply only at create
                 // and on same-path bindTexture early-out (inspector edits).
                 return img;
             }
@@ -276,8 +275,7 @@ namespace Tomos
                     }
                 }
             }
-            if ( hasGpu )
-                throw std::runtime_error( "[TSceneResourceBag] clear() with live GPU images requires a TVkGpu*" );
+            if ( hasGpu ) throw std::runtime_error( "[TSceneResourceBag] clear() with live GPU images requires a TVkGpu*" );
         }
 
         if ( !m_clips.empty() || !m_images.empty() || !m_animatedTextures.empty() || !m_failedImagePaths.empty() || !m_failedAnimatedPaths.empty() )

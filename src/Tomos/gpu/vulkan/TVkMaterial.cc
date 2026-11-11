@@ -24,6 +24,7 @@ namespace Tomos
         {
             if ( buf.valid() ) p_gpu.retire( std::move( buf ) );
         }
+        if ( m_storageBuffer.valid() ) p_gpu.retire( std::move( m_storageBuffer ) );
         m_uploadedMask = 0;
         m_device       = VK_NULL_HANDLE;
         m_pool         = VK_NULL_HANDLE;
@@ -35,7 +36,7 @@ namespace Tomos
         {
             if ( set != VK_NULL_HANDLE && m_device != VK_NULL_HANDLE && m_pool != VK_NULL_HANDLE )
             {
-                TLOG_WARN() << "[TVkMaterial] Destroying live descriptor set without retireInto — "
+                TLOG_WARN() << "[TVkMaterial] Destroying live descriptor set without retireInto - "
                                "safe only after waitIdle";
                 vkFreeDescriptorSets( m_device, m_pool, 1, &set );
             }
@@ -96,6 +97,15 @@ namespace Tomos
         if ( vkAllocateDescriptorSets( m_device, &allocInfo, m_descriptorSets.data() ) != VK_SUCCESS )
             throw std::runtime_error( "[TVkMaterial] Failed to allocate descriptor sets" );
 
+        VkDescriptorBufferInfo storageInfo{};
+        if ( !p_desc.m_storageData.empty() )
+        {
+            m_storageData.assign( p_desc.m_storageData.begin(), p_desc.m_storageData.end() );
+            // Device-local; TVkGpu::createMaterial stages the contents.
+            m_storageBuffer = TVkBuffer( p_device, p_physDevice, m_storageData.size(), TBufUsage::Storage | TBufUsage::CopyDst );
+            storageInfo     = { m_storageBuffer.handle(), 0, VK_WHOLE_SIZE };
+        }
+
         for ( uint32_t i = 0; i < g_kMaterialFramesInFlight; ++i )
         {
             m_uniformBuffers[ i ] = TVkBuffer( p_device, p_physDevice, sizeof( TMaterialUBO ), TBufUsage::Uniform );
@@ -117,7 +127,11 @@ namespace Tomos
             writes[ 4 ] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,   m_descriptorSets[ i ], 4,      0, 1,
                             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &normInfo, nullptr,               nullptr };
 
+            const VkWriteDescriptorSet storageWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, m_descriptorSets[ i ], 5,      0, 1,
+                                                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,      nullptr, &storageInfo,          nullptr };
+
             vkUpdateDescriptorSets( m_device, static_cast<uint32_t>( writes.size() ), writes.data(), 0, nullptr );
+            if ( m_storageBuffer.valid() ) vkUpdateDescriptorSets( m_device, 1, &storageWrite, 0, nullptr );
         }
 
         // Seed every slot so the first bind does not see uninitialized UBO memory.

@@ -10,8 +10,10 @@
 #include "Tomos/systems/mesh/TMeshSystem.hh"
 #include "Tomos/systems/particle/TParticleSystem.hh"
 #include "Tomos/systems/physics/TPhysicsSystem.hh"
+#include "Tomos/systems/post/TColorGradeSystem.hh"
 #include "Tomos/systems/script/TScriptSystem.hh"
 #include "Tomos/systems/sprite/TSpriteSystem.hh"
+#include "Tomos/systems/spriterig/TSpriteRigSystem.hh"
 #include "Tomos/systems/texture/TAnimatedTextureSystem.hh"
 #include "Tomos/util/profile/TProfile.hh"
 
@@ -26,56 +28,34 @@ namespace Tomos
         auto& ecs = p_scene.ecs();
         if ( ecs.maybeGetSystem<TScriptSystem>() == nullptr ) ecs.addSystem( std::make_unique<TScriptSystem>() );
         // Physics after scripts so gameplay can apply forces in the same frame.
-        if ( ecs.maybeGetSystem<TPhysicsSystem>() == nullptr )
-        {
-            auto phys = std::make_unique<TPhysicsSystem>();
-            phys->setTime( &TApplication::get().time() );
-            ecs.addSystem( std::move( phys ) );
-        }
+        if ( ecs.maybeGetSystem<TPhysicsSystem>() == nullptr ) ecs.addSystem( std::make_unique<TPhysicsSystem>() );
         if ( ecs.maybeGetSystem<TAnimationSystem>() == nullptr ) ecs.addSystem( std::make_unique<TAnimationSystem>() );
         if ( ecs.maybeGetSystem<TAnimatedTextureSystem>() == nullptr ) ecs.addSystem( std::make_unique<TAnimatedTextureSystem>() );
         if ( ecs.maybeGetSystem<TCameraSystem>() == nullptr ) ecs.addSystem( std::make_unique<TCameraSystem>() );
         if ( ecs.maybeGetSystem<TMeshSystem>() == nullptr ) ecs.addSystem( std::make_unique<TMeshSystem>() );
         if ( ecs.maybeGetSystem<TLightSystem>() == nullptr ) ecs.addSystem( std::make_unique<TLightSystem>() );
+        if ( ecs.maybeGetSystem<TColorGradeSystem>() == nullptr ) ecs.addSystem( std::make_unique<TColorGradeSystem>() );
         if ( ecs.maybeGetSystem<TSpriteSystem>() == nullptr ) ecs.addSystem( std::make_unique<TSpriteSystem>() );
+        if ( ecs.maybeGetSystem<TSpriteRigSystem>() == nullptr ) ecs.addSystem( std::make_unique<TSpriteRigSystem>() );
         if ( ecs.maybeGetSystem<TParticleSystem>() == nullptr ) ecs.addSystem( std::make_unique<TParticleSystem>() );
         if ( ecs.maybeGetSystem<TAudioSystem>() == nullptr ) ecs.addSystem( std::make_unique<TAudioSystem>() );
 
-        TVkGpu*       gpu    = TApplication::get().gpu();
-        TAssetSystem* assets = &TApplication::get().assetSystem();
-        if ( auto* anim = ecs.maybeGetSystem<TAnimationSystem>() ) anim->setAssets( assets );
-        if ( auto* mesh = ecs.maybeGetSystem<TMeshSystem>() )
-        {
-            mesh->setScene( &p_scene );
-            mesh->setGpu( gpu );
-            mesh->setAssets( assets );
-        }
-        if ( auto* sprites = ecs.maybeGetSystem<TSpriteSystem>() )
-        {
-            sprites->setScene( &p_scene );
-            sprites->setGpu( gpu );
-        }
-        if ( auto* particles = ecs.maybeGetSystem<TParticleSystem>() )
-        {
-            particles->setScene( &p_scene );
-            particles->setGpu( gpu );
-        }
-        if ( auto* animTex = ecs.maybeGetSystem<TAnimatedTextureSystem>() )
-        {
-            animTex->setScene( &p_scene );
-            animTex->setGpu( gpu );
-        }
-        if ( auto* audio = ecs.maybeGetSystem<TAudioSystem>() )
-        {
-            if ( auto* cameras = ecs.maybeGetSystem<TCameraSystem>() ) audio->setCameraSystem( cameras );
-        }
+        const TSystemContext ctx{ .m_scene  = &p_scene,
+                                  .m_gpu    = TApplication::get().gpu(),
+                                  .m_assets = &TApplication::get().assetSystem(),
+                                  .m_time   = &TApplication::get().time(),
+                                  .m_ecs    = &ecs };
+        for ( const auto& system : ecs.systems() ) system->bind( ctx );
     }
 
-    void TSceneLayer::onAttach()
+    void TSceneLayer::startScene( TScene& p_scene )
     {
-        registerDefaultSystems( scene() );
-        scene().activate();
+        registerDefaultSystems( p_scene );
+        p_scene.activate();
+        p_scene.notifySystemsReady();
     }
+
+    void TSceneLayer::onAttach() { startScene( scene() ); }
 
     void TSceneLayer::onDetach()
     {
@@ -89,14 +69,9 @@ namespace Tomos
 
         const bool simulating = TApplication::get().sceneManager().isSimulationPlaying();
 
-        // ECS: earlyUpdate → update → computeTransforms → lateUpdate.
-        // Populate is deferred to onRender so post-update TRS mutations
-        // (overlays / tooling) are visible in the same frame.
-        //
-        // Edit mode (paused sim): still tick skeletal animation, animated
-        // textures, active-camera resolve, and bone-matrix lateUpdate so the
-        // viewport previews clips / GIFs with correct cull. Scripts, physics,
-        // and audio stay sim-only.
+        // earlyUpdate -> update -> computeTransforms -> lateUpdate; populate runs in onRender.
+        // Paused: only animation, animated textures, camera, bones and the sprite grid tick
+        // so the editor viewport stays live. Scripts, physics and audio are sim-only.
         if ( simulating )
         {
             ecs.earlyUpdate( p_dt );
@@ -114,6 +89,7 @@ namespace Tomos
         {
             if ( auto* cam = ecs.maybeGetSystem<TCameraSystem>() ) cam->lateUpdate( p_dt );
             if ( auto* mesh = ecs.maybeGetSystem<TMeshSystem>() ) mesh->lateUpdate( p_dt );
+            if ( auto* sprites = ecs.maybeGetSystem<TSpriteSystem>() ) sprites->lateUpdate( p_dt );
         }
 
         m_lastDt = p_dt;
@@ -146,14 +122,15 @@ namespace Tomos
         {
             TOMOS_PROFILE_SCOPE( "Populate.Light" );
             ecs.getSystem<TLightSystem>().populate( state );
+            ecs.getSystem<TColorGradeSystem>().populate( state );
         }
         {
             TOMOS_PROFILE_SCOPE( "Populate.Sprite" );
             ecs.getSystem<TSpriteSystem>().populate( state );
+            ecs.getSystem<TSpriteRigSystem>().populate( state );  // appends after the sprite system
         }
         {
             TOMOS_PROFILE_SCOPE( "Populate.Particle" );
-            // Particles still advance when paused would freeze GPU sim oddly — skip dt.
             ecs.getSystem<TParticleSystem>().populate( state, simulating ? m_lastDt : 0.0f );
         }
 

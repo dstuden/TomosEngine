@@ -26,7 +26,7 @@ namespace Tomos
         m_useVideo   = false;
         m_cache.reset();
         m_video.close();
-        // Same C++ object address, new Vulkan handles — defer destroy while frames may sample.
+        // Same C++ object address, new Vulkan handles - defer destroy while frames may sample.
         retireImage( p_gpu );
 
         uint32_t       width       = 0;

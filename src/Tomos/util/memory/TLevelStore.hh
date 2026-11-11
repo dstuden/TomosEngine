@@ -74,7 +74,7 @@ namespace Tomos
         std::unique_ptr<TImpl>                           m_impl;
         TArena                                           m_componentArena{ 256 * 1024 };
         std::unordered_map<TComponent*, TComponentEntry> m_components;
-        std::unordered_map<uint64_t, std::vector<void*>> m_freeSlots;  // (size, align) → recycled arena slots
+        std::unordered_map<uint64_t, std::vector<void*>> m_freeSlots;  // (size, align) -> recycled arena slots
         uint64_t                                         m_topologyVersion = 1;
     };
 }  // namespace Tomos

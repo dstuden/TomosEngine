@@ -10,13 +10,14 @@
 #include "Tomos/systems/TSystem.hh"
 #include "Tomos/systems/physics/TColliderComponent.hh"
 #include "Tomos/systems/physics/TRigidBodyComponent.hh"
+#include "Tomos/systems/physics/TSpringComponent.hh"
 
 namespace Tomos
 {
     class TSceneNode;
     class TTime;
 
-    // Gaffer fixed timestep + render interpolation. Register after TScriptSystem.
+    // Fixed timestep + render interpolation. Register after TScriptSystem.
     class TPhysicsSystem : public TSystem
     {
     public:
@@ -27,6 +28,8 @@ namespace Tomos
 
         glm::vec3 m_gravity{ 0.0f, -9.81f, 0.0f };
         float     m_broadphaseCellSize = 2.0f;
+        // Colliders spanning more cells than this skip the grid and pair with everything.
+        int m_maxBroadphaseCellRefs = 4096;
 
         using TOverlapListener = std::function<void( TSceneNode& p_a, TSceneNode& p_b, TOverlapPhase p_phase )>;
 
@@ -39,7 +42,7 @@ namespace Tomos
 
         void setOverlapListener( TOverlapListener p_listener ) { m_overlapListener = std::move( p_listener ); }
 
-        void setTime( const TTime* p_time ) { m_time = p_time; }
+        void bind( const TSystemContext& p_ctx ) override { m_time = p_ctx.m_time; }
 
         [[nodiscard]] float fixedDt() const;
         [[nodiscard]] float accumulator() const { return m_accumulator; }
@@ -51,12 +54,14 @@ namespace Tomos
 
         [[nodiscard]] size_t bodyCount() const { return m_bodies.size(); }
         [[nodiscard]] size_t colliderCount() const { return m_colliders.size(); }
+        [[nodiscard]] size_t springCount() const { return m_springs.size(); }
 
         struct TBodyDebug
         {
             TSceneNode*                m_node = nullptr;
             const TRigidBodyComponent* m_body = nullptr;
             glm::vec3                  m_simPosition{ 0.0f };
+            glm::quat                  m_simOrientation{ 1.0f, 0.0f, 0.0f, 0.0f };
         };
 
         struct TColliderDebug
@@ -78,18 +83,14 @@ namespace Tomos
             glm::vec3            m_position{ 0.0f };
             glm::vec3            m_previousPosition{ 0.0f };
             glm::vec3            m_lastWritten{ 0.0f };
-        };
+            glm::quat            m_orientation{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::quat            m_previousOrientation{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::quat            m_lastWrittenOrientation{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3            m_scale{ 1.0f };
 
-        struct TColliderEntry
-        {
-            TSceneNode*         m_node     = nullptr;
-            TColliderComponent* m_collider = nullptr;
-        };
-
-        struct TWorldAABB
-        {
-            glm::vec3 m_min{ 0.0f };
-            glm::vec3 m_max{ 0.0f };
+            // Snap without interpolating from the old pose.
+            void resetPosition( const glm::vec3& p_pos ) { m_position = m_previousPosition = m_lastWritten = p_pos; }
+            void resetOrientation( const glm::quat& p_rot ) { m_orientation = m_previousOrientation = m_lastWrittenOrientation = p_rot; }
         };
 
         struct TWorldPose
@@ -99,10 +100,42 @@ namespace Tomos
             glm::vec3 m_scale{ 1.0f };
         };
 
+        struct TWorldAABB
+        {
+            glm::vec3 m_min{ 0.0f };
+            glm::vec3 m_max{ 0.0f };
+        };
+
+        struct TColliderEntry
+        {
+            TSceneNode*          m_node      = nullptr;
+            TColliderComponent*  m_collider  = nullptr;
+            TRigidBodyComponent* m_body      = nullptr;
+            TBodyEntry*          m_bodyEntry = nullptr;  // m_bodies entry for m_body
+            int                  m_stepIndex = -1;  // index in the current step's collider list; -1 = not in it
+
+            // Static colliders: cached pose/bounds, valid while transform version and shape match.
+            TWorldPose m_staticPose{};
+            TWorldAABB m_staticBox{};
+            uint32_t   m_staticVersion   = 0;  // 0 = not cached / not in the static grid
+            uint64_t   m_staticShapeHash = 0;
+        };
+
+        struct TSpringEntry
+        {
+            TSceneNode*          m_node   = nullptr;
+            TSpringComponent*    m_spring = nullptr;
+            TRigidBodyComponent* m_bodyA  = nullptr;
+            TNodeHandle          m_cachedOther{};
+            TSceneNode*          m_otherNode = nullptr;
+            TRigidBodyComponent* m_bodyB     = nullptr;
+        };
+
         struct TContact
         {
             glm::vec3 m_normal{ 0.0f };  // from B toward A
             float     m_penetration = 0.0f;
+            glm::vec3 m_point{ 0.0f };
         };
 
         struct TOverlapKey
@@ -124,31 +157,53 @@ namespace Tomos
         };
 
         void step( float p_dt );
+        void applySprings();
         void integrateBodies( float p_dt );
         void collideAndResolve();
         void writeTransforms();
+        void refreshInertia( TBodyEntry& p_entry, const TWorldPose& p_pose );
+        void refreshStaticCache( TColliderEntry& p_entry );
         // Consumes m_scratchOverlaps as the current frame's overlap set (swap into m_activeOverlaps).
         void finishOverlapFrame();
         void emitOverlap( TColliderComponent& p_a, TSceneNode& p_nodeA, TColliderComponent& p_b, TSceneNode& p_nodeB, TOverlapPhase p_phase );
 
         [[nodiscard]] static TColliderComponent*  colliderOn( TSceneNode* p_node );
         [[nodiscard]] static TRigidBodyComponent* bodyOn( TSceneNode* p_node );
-        [[nodiscard]] bool                        isStaticCollider( const TColliderEntry& p_entry ) const;
-        [[nodiscard]] static bool                 isDynamicBody( const TBodyEntry& p_entry );
 
         static TOverlapKey makeOverlapKey( TColliderComponent* p_a, TColliderComponent* p_b );
         static TWorldPose  worldPose( const TSceneNode& p_node );
         static void        setWorldTranslation( TSceneNode& p_node, const glm::vec3& p_worldPos );
+        static void        setWorldPose( TSceneNode& p_node, const glm::vec3& p_worldPos, const glm::quat& p_worldRot );
         static TWorldAABB  worldAabb( const TWorldPose& p_pose, const TColliderComponent& p_col );
-        static TWorldAABB  worldAabbSphere( const glm::vec3& p_center, float p_radius );
-        static bool        computeContact( const glm::vec3& p_centerA, const glm::quat& p_rotA, const glm::vec3& p_scaleA, const TColliderComponent& p_colA,
-                                           const glm::vec3& p_centerB, const glm::quat& p_rotB, const glm::vec3& p_scaleB, const TColliderComponent& p_colB,
-                                           TContact& p_out );
-        static void        applyContactImpulse( TRigidBodyComponent& p_body, const glm::vec3& p_normal, float p_restitution );
-        static void resolveDynamicVsStatic( TBodyEntry& p_dyn, const TColliderComponent& p_dynCol, const glm::vec3& p_dynScale, const glm::quat& p_dynRot,
-                                            const TWorldPose& p_staticPose, const TColliderComponent& p_staticCol );
-        static void resolveDynamicVsDynamic( TBodyEntry& p_a, const TColliderComponent& p_colA, const glm::vec3& p_scaleA, const glm::quat& p_rotA,
-                                             TBodyEntry& p_b, const TColliderComponent& p_colB, const glm::vec3& p_scaleB, const glm::quat& p_rotB );
+        // A collider placed in the world for a contact query.
+        struct TShapeWorld
+        {
+            glm::vec3                 m_center{ 0.0f };
+            glm::quat                 m_rotation{ 1.0f, 0.0f, 0.0f, 0.0f };
+            glm::vec3                 m_scale{ 1.0f };
+            const TColliderComponent* m_col = nullptr;
+        };
+        // Collider sizes after node scale.
+        struct TShapeDims
+        {
+            TColliderShape m_shape{};
+            float          m_radius{};  // sphere
+            float          m_radial{};  // capsule / cylinder XZ radius
+            float          m_halfHeight{};  // capsule / cylinder
+            glm::vec3      m_half{ 0.0f };  // box
+        };
+
+        static TShapeDims dimsOf( const TShapeWorld& p_s );
+        static bool       narrowphase( const TShapeWorld& p_a, const TShapeDims& p_da, const TShapeWorld& p_b, const TShapeDims& p_db, glm::vec3& p_normal,
+                                       float& p_penetration );
+        static bool       computeContact( const TShapeWorld& p_a, const TShapeWorld& p_b, TContact& p_out );
+        static glm::mat3  worldInvInertia( const glm::quat& p_orientation, const glm::vec3& p_invInertiaDiag );
+        static glm::vec3  pointVelocity( const TRigidBodyComponent& p_body, const glm::vec3& p_com, const glm::vec3& p_worldPoint );
+        static void       applyContactImpulse( TBodyEntry& p_body, const glm::vec3& p_normal, const glm::vec3& p_contactPoint, float p_restitution );
+        static void resolveDynamicVsStatic( TBodyEntry& p_dyn, const TColliderComponent& p_dynCol, const glm::vec3& p_dynScale, const TWorldPose& p_staticPose,
+                                            const TColliderComponent& p_staticCol );
+        static void resolveDynamicVsDynamic( TBodyEntry& p_a, const TColliderComponent& p_colA, const glm::vec3& p_scaleA, TBodyEntry& p_b,
+                                             const TColliderComponent& p_colB, const glm::vec3& p_scaleB );
 
         struct TOverlapEvent
         {
@@ -161,11 +216,15 @@ namespace Tomos
 
         std::unordered_map<TRigidBodyComponent*, TBodyEntry>    m_bodies;
         std::unordered_map<TColliderComponent*, TColliderEntry> m_colliders;
+
+        // Body-less colliders live in a cached static grid; movers are paired against it.
+        static constexpr float                                     g_kStaticCellSize = 8.0f;
+        std::unordered_map<uint64_t, std::vector<TColliderEntry*>> m_staticGrid;
+        std::vector<TColliderEntry*>                               m_staticOversized;
+        bool                                                       m_staticDirty = true;
+        std::unordered_map<TSpringComponent*, TSpringEntry>        m_springs;
         std::unordered_set<TOverlapKey, TOverlapKeyHash>        m_activeOverlaps;
-        // Cleared each broadphase; capacity retained.
-        std::unordered_map<uint64_t, std::vector<int>>   m_scratchCells;
-        std::unordered_set<uint64_t>                     m_scratchPairKeys;
-        std::unordered_set<TOverlapKey, TOverlapKeyHash> m_scratchOverlaps;
+        std::unordered_set<TOverlapKey, TOverlapKeyHash>           m_scratchOverlaps;
         std::vector<TOverlapEvent>                       m_scratchOverlapEvents;
         TOverlapListener                                 m_overlapListener;
         const TTime*                                     m_time = nullptr;

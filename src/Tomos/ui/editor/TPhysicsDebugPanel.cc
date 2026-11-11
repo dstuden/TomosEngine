@@ -4,6 +4,7 @@
 
 #include "Tomos/core/scene/TSceneNode.hh"
 #include "Tomos/systems/physics/TPhysicsSystem.hh"
+#include "Tomos/util/reflect/TReflectEnum.hh"
 
 namespace Tomos
 {
@@ -27,6 +28,7 @@ namespace Tomos
 
         ImGui::DragFloat3( "Gravity", &phys->m_gravity.x, 0.05f );
         ImGui::DragFloat( "Broadphase cell", &phys->m_broadphaseCellSize, 0.05f, 0.1f, 64.0f );
+        ImGui::DragInt( "Max cells / collider", &phys->m_maxBroadphaseCellRefs, 64, 64, 262144 );
         ImGui::Text( "Bodies: %zu   Colliders: %zu", phys->bodyCount(), phys->colliderCount() );
         ImGui::Text( "Fixed dt: %.4f   Accumul: %.4f   Alpha: %.3f", phys->fixedDt(), phys->accumulator(), phys->alpha() );
         ImGui::Text( "Steps last frame: %d   Contacts: %d", phys->lastStepCount(), phys->lastContactCount() );
@@ -87,7 +89,7 @@ namespace Tomos
                             ImGui::TableNextColumn();
                             ImGui::TextUnformatted( p_c.m_node->m_name.c_str() );
                             ImGui::TableNextColumn();
-                            ImGui::TextUnformatted( p_c.m_collider->m_shape == TColliderShape::Sphere ? "Sphere" : "Box" );
+                            ImGui::TextUnformatted( Reflect::enumNameCStr( p_c.m_collider->m_shape ) );
                             ImGui::TableNextColumn();
                             ImGui::Text( "%s%s", p_c.m_collider->m_enabled ? "" : "disabled ", p_c.m_collider->m_isTrigger ? "trigger" : "" );
                             ImGui::TableNextColumn();

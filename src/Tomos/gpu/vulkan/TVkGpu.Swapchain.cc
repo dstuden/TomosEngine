@@ -16,11 +16,7 @@ namespace Tomos
         return Reflect::enumParseLowerOr<TSwapchainPresentPolicy>( p_s, TSwapchainPresentPolicy::Mailbox );
     }
 
-    const char* TVkGpu::presentPolicyToString( TSwapchainPresentPolicy p_policy )
-    {
-        const auto name = Reflect::enumNameLower( p_policy );
-        return name.empty() ? "mailbox" : name.data();
-    }
+    const char* TVkGpu::presentPolicyToString( TSwapchainPresentPolicy p_policy ) { return Reflect::enumNameLowerOr( p_policy, "mailbox" ).data(); }
 
     const char* TVkGpu::vkPresentModeName( VkPresentModeKHR p_mode )
     {
@@ -110,8 +106,7 @@ namespace Tomos
         m_activePresentMode = choosePresentMode( modes );
 
         m_extent = resolveSwapchainExtent( caps );
-        if ( m_extent.width == 0 || m_extent.height == 0 )
-            throw std::runtime_error( "[TVkGpu] Refusing to create swapchain with 0×0 extent" );
+        if ( m_extent.width == 0 || m_extent.height == 0 ) throw std::runtime_error( "[TVkGpu] Refusing to create swapchain with 0x0 extent" );
 
         uint32_t imageCount = std::max( caps.minImageCount + 1, g_kFramesInFlight );
         if ( caps.maxImageCount > 0 ) imageCount = std::min( imageCount, caps.maxImageCount );
@@ -190,7 +185,7 @@ namespace Tomos
 
     void TVkGpu::rebuildSwapchain()
     {
-        // Wait until the window is restored (Wayland / minimize can report 0×0).
+        // Wait until the window is restored (Wayland / minimize can report 0x0).
         int fbW = 0, fbH = 0;
         glfwGetFramebufferSize( m_window, &fbW, &fbH );
         while ( fbW == 0 || fbH == 0 )
@@ -204,7 +199,7 @@ namespace Tomos
         const VkExtent2D resolved = resolveSwapchainExtent( caps );
         if ( resolved.width == 0 || resolved.height == 0 )
         {
-            // Keep dirty — retry next frame. Never destroy the live swapchain for 0×0.
+            // Keep dirty - retry next frame. Never destroy the live swapchain for 0x0.
             m_swapchainDirty = true;
             return;
         }

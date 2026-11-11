@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <typeinfo>
 
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/TComponentRegistry.hh"
@@ -11,27 +12,18 @@
 
 namespace Tomos::Reflect
 {
-    // Exact dynamic_cast match; optionally exclude a derived type (mesh vs skinned).
-    template<typename T, typename Exclude = void>
+    // Exact dynamic type match, so derived components do not serialize as their base entry.
+    template<typename T>
     std::function<bool( const TComponent& )> makeMatcher()
     {
-        return []( const TComponent& p_c )
-        {
-            if ( dynamic_cast<const T*>( &p_c ) == nullptr ) return false;
-            if constexpr ( !std::is_void_v<Exclude> )
-            {
-                if ( dynamic_cast<const Exclude*>( &p_c ) != nullptr ) return false;
-            }
-            return true;
-        };
+        return []( const TComponent& p_c ) { return typeid( p_c ) == typeid( T ); };
     }
 
-    template<typename T, typename Exclude = void>
-    TComponentTypeInfo makeComponentStub( const char*                                                                               p_type,
-                                          const char*                                                                               p_label,
-                                          std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>           p_save,
+    template<typename T>
+    TComponentTypeInfo makeComponentStub( const char* p_type, const char* p_label,
+                                          std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>            p_save,
                                           std::function<std::unique_ptr<TComponent>( const nlohmann::json&, TComponentResolveCtx& )> p_load,
-                                          std::function<std::unique_ptr<TComponent>()>                                              p_create = nullptr )
+                                          std::function<std::unique_ptr<TComponent>()>                                               p_create = nullptr )
     {
         if ( !p_create )
         {
@@ -45,7 +37,7 @@ namespace Tomos::Reflect
                 .m_type    = p_type,
                 .m_label   = p_label,
                 .m_create  = std::move( p_create ),
-                .m_matches = makeMatcher<T, Exclude>(),
+                .m_matches = makeMatcher<T>(),
                 .m_save    = std::move( p_save ),
                 .m_load    = std::move( p_load ),
         };
@@ -53,46 +45,70 @@ namespace Tomos::Reflect
 
 #if defined( __cpp_impl_reflection ) && __cpp_impl_reflection >= 202400L
 
-    template<typename T, typename Exclude = void>
-        requires( hasAnnotation<ComponentMeta>( ^^T ) )
-    TComponentTypeInfo makeComponentStub( std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>           p_save,
-                                          std::function<std::unique_ptr<TComponent>( const nlohmann::json&, TComponentResolveCtx& )> p_load,
-                                          std::function<std::unique_ptr<TComponent>()>                                              p_create = nullptr )
-    {
-        constexpr auto meta = componentMeta<T>();
-        return makeComponentStub<T, Exclude>( meta.type, meta.label, std::move( p_save ), std::move( p_load ), std::move( p_create ) );
-    }
-
-    // POD components: reflected field JSON + optional post-load hook (setDirty / setMass / …).
     template<typename T>
         requires( hasAnnotation<ComponentMeta>( ^^T ) )
-    TComponentTypeInfo makePodComponent( void ( *p_postLoad )( T& ) = nullptr )
+    TComponentTypeInfo makeComponentStub( std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>            p_save,
+                                          std::function<std::unique_ptr<TComponent>( const nlohmann::json&, TComponentResolveCtx& )> p_load,
+                                          std::function<std::unique_ptr<TComponent>()>                                               p_create = nullptr )
+    {
+        constexpr auto meta = componentMeta<T>();
+        return makeComponentStub<T>( meta.type, meta.label, std::move( p_save ), std::move( p_load ), std::move( p_create ) );
+    }
+
+    inline TFieldResolveCtx fieldCtxFrom( const TComponentResolveCtx& p_ctx )
+    {
+        return TFieldResolveCtx{
+                .m_store              = p_ctx.m_store,
+                .m_nodesById          = p_ctx.m_nodesById,
+                .m_pendingNodeHandles = p_ctx.m_pendingNodeHandles,
+                .m_assets             = &p_ctx.m_assets,
+                .m_bag                = &p_ctx.m_bag,
+                .m_gpu                = p_ctx.m_gpu,
+                .m_pendingSkinned     = p_ctx.m_pendingSkinned,
+        };
+    }
+
+    // Reflected field JSON. After load: T::onLoaded() if present, then p_postLoad (gets the
+    // resolve context and the component JSON).
+    template<typename T>
+        requires( hasAnnotation<ComponentMeta>( ^^T ) )
+    TComponentTypeInfo makePodComponent( std::function<void( T&, TComponentResolveCtx&, const nlohmann::json& )> p_postLoad = nullptr )
     {
         return makeComponentStub<T>(
-                []( const TComponent& p_c, const TComponentResolveCtx& )
-                { return saveFields( dynamic_cast<const T&>( p_c ) ); },
-                [ p_postLoad ]( const nlohmann::json& p_j, TComponentResolveCtx& ) -> std::unique_ptr<TComponent>
+                []( const TComponent& p_c, const TComponentResolveCtx& p_ctx )
                 {
-                    auto obj = std::make_unique<T>();
-                    loadFields( *obj, p_j );
-                    if ( p_postLoad != nullptr ) p_postLoad( *obj );
+                    // Matcher should guarantee type; pointer cast avoids UB on mismatch.
+                    auto* obj = dynamic_cast<T*>( const_cast<TComponent*>( &p_c ) );
+                    if ( obj == nullptr ) return nlohmann::json( nullptr );
+                    if constexpr ( requires( T& t, const TAssetSystem& a ) { t.syncSaveRefs( a ); } ) obj->syncSaveRefs( p_ctx.m_assets );
+                    if constexpr ( requires( T& t, const TSceneResourceBag& b ) { t.syncSaveRefs( b ); } ) obj->syncSaveRefs( p_ctx.m_bag );
+                    const TFieldResolveCtx fields = fieldCtxFrom( p_ctx );
+                    return saveFields( *obj, &fields );
+                },
+                [ p_postLoad ]( const nlohmann::json& p_j, TComponentResolveCtx& p_ctx ) -> std::unique_ptr<TComponent>
+                {
+                    auto                   obj    = std::make_unique<T>();
+                    const TFieldResolveCtx fields = fieldCtxFrom( p_ctx );
+                    loadFields( *obj, p_j, &fields );
+                    if constexpr ( requires( T& t ) { t.onLoaded(); } ) obj->onLoaded();
+                    if ( p_postLoad ) p_postLoad( *obj, p_ctx, p_j );
                     return obj;
                 } );
     }
 
 #else
 
-    // clangd stubs — not used by real GCC builds.
-    template<typename T, typename Exclude = void>
-    TComponentTypeInfo makeComponentStub( std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>           p_save,
+    // clangd stubs - not used by real GCC builds.
+    template<typename T>
+    TComponentTypeInfo makeComponentStub( std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>            p_save,
                                           std::function<std::unique_ptr<TComponent>( const nlohmann::json&, TComponentResolveCtx& )> p_load,
-                                          std::function<std::unique_ptr<TComponent>()>                                              p_create = nullptr )
+                                          std::function<std::unique_ptr<TComponent>()>                                               p_create = nullptr )
     {
-        return makeComponentStub<T, Exclude>( "?", "?", std::move( p_save ), std::move( p_load ), std::move( p_create ) );
+        return makeComponentStub<T>( "?", "?", std::move( p_save ), std::move( p_load ), std::move( p_create ) );
     }
 
     template<typename T>
-    TComponentTypeInfo makePodComponent( void ( * )( T& ) = nullptr )
+    TComponentTypeInfo makePodComponent( std::function<void( T&, TComponentResolveCtx&, const nlohmann::json& )> = nullptr )
     {
         return makeComponentStub<T>( "?", "?", nullptr, nullptr, nullptr );
     }

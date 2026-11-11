@@ -82,7 +82,7 @@ namespace Tomos::VkUtil
         dep.pImageMemoryBarriers    = &barrier;
         vkCmdPipelineBarrier2( p_cmd, &dep );
     }
-    // Global memory dependency (e.g. compute-write → fragment-read on storage buffers).
+    // Global memory dependency (e.g. compute-write -> fragment-read on storage buffers).
     inline void memoryBarrier( VkCommandBuffer p_cmd, VkPipelineStageFlags2 p_srcStage, VkAccessFlags2 p_srcAccess, VkPipelineStageFlags2 p_dstStage,
                                VkAccessFlags2 p_dstAccess )
     {

@@ -13,6 +13,8 @@ namespace Tomos
     class TECS
     {
     public:
+        [[nodiscard]] const std::vector<std::unique_ptr<TSystem>>& systems() const { return m_systems; }
+
         void addSystem( std::unique_ptr<TSystem> p_system );
 
         void registerComponent( TSceneNode& p_node, TComponent& p_component );

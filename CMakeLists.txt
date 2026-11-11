@@ -29,6 +29,7 @@ add_library(Tomos STATIC
 	src/Tomos/util/cli/TCliArgs.cc
 	src/Tomos/util/random/TRandom.hh
 	src/Tomos/util/random/TRandom.cc
+
 	# Memory (arenas / frame allocator / level store)
 	src/Tomos/util/memory/TArena.hh
 	src/Tomos/util/memory/TArena.cc
@@ -88,6 +89,10 @@ add_library(Tomos STATIC
 	src/Tomos/systems/light/TLightComponent.hh
 	src/Tomos/systems/light/TLightSystem.hh
 	src/Tomos/systems/light/TLightSystem.cc
+	# Color grade
+	src/Tomos/gpu/TColorGrade.hh
+	src/Tomos/systems/post/TColorGradeComponent.hh
+	src/Tomos/systems/post/TColorGradeSystem.hh
 	# Mesh system
 	src/Tomos/systems/mesh/TMeshComponent.hh
 	src/Tomos/systems/mesh/TMeshComponent.cc
@@ -102,6 +107,7 @@ add_library(Tomos STATIC
 	src/Tomos/systems/animation/TAnimationSystem.cc
 	# Sprite system
 	src/Tomos/systems/sprite/TSpriteComponent.hh
+	src/Tomos/systems/sprite/TSpriteInstancesComponent.hh
 	src/Tomos/systems/sprite/TSpriteSystem.hh
 	src/Tomos/systems/sprite/TSpriteSystem.cc
 	# Particle system
@@ -116,6 +122,7 @@ add_library(Tomos STATIC
 	# Physics system
 	src/Tomos/systems/physics/TRigidBodyComponent.hh
 	src/Tomos/systems/physics/TColliderComponent.hh
+	src/Tomos/systems/physics/TSpringComponent.hh
 	src/Tomos/systems/physics/TPhysicsLayers.hh
 	src/Tomos/systems/physics/TPhysicsSystem.hh
 	src/Tomos/systems/physics/TPhysicsSystem.cc
@@ -147,7 +154,7 @@ add_library(Tomos STATIC
 	src/Tomos/systems/asset/TGltfLoader.cc
 	src/Tomos/util/image/TImageLoad.hh
 	src/Tomos/util/image/TImageLoad.cc
-	# Animated textures (GPU + decode — live under systems/texture)
+	# Animated textures (GPU + decode - live under systems/texture)
 	src/Tomos/systems/texture/TAnimatedTextureDecoder.hh
 	src/Tomos/systems/texture/TAnimatedTextureDecoder.cc
 	src/Tomos/systems/texture/TAnimatedTexture.hh
@@ -158,12 +165,21 @@ add_library(Tomos STATIC
 	src/Tomos/gpu/TGpuEnums.hh
 	src/Tomos/gpu/TRenderLimits.hh
 	src/Tomos/gpu/TBillboardMode.hh
+	src/Tomos/gpu/TSpriteShadowMode.hh
 	# Vulkan backend
 	src/Tomos/gpu/vulkan/TVkUtil.hh
 	src/Tomos/gpu/vulkan/TVkBuffer.hh
 	src/Tomos/gpu/vulkan/TVkBuffer.cc
 	src/Tomos/gpu/vulkan/TVkImage.hh
 	src/Tomos/gpu/vulkan/TVkImage.cc
+	src/Tomos/gpu/vulkan/TVkTextureTable.hh
+	src/Tomos/gpu/vulkan/TVkTextureTable.cc
+	src/Tomos/systems/sprite/TSpriteBatching.hh
+	src/Tomos/systems/spriterig/TSpriteRigComponent.hh
+	src/Tomos/systems/spriterig/TSpriteRigAsset.hh
+	src/Tomos/systems/spriterig/TSpriteRigAsset.cc
+	src/Tomos/systems/spriterig/TSpriteRigSystem.hh
+	src/Tomos/systems/spriterig/TSpriteRigSystem.cc
 	src/Tomos/gpu/vulkan/TVkMesh.hh
 	src/Tomos/gpu/vulkan/TVkMaterial.hh
 	src/Tomos/gpu/vulkan/TVkMaterial.cc
@@ -198,6 +214,12 @@ add_library(Tomos STATIC
 	src/Tomos/ui/TUiLayer.cc
 	src/Tomos/ui/TImGuiBackend.hh
 	src/Tomos/ui/TImGuiBackend.cc
+	src/Tomos/ui/canvas/TCanvas.hh
+	src/Tomos/ui/canvas/TCanvas.cc
+	src/Tomos/ui/canvas/TFont.hh
+	src/Tomos/ui/canvas/TFont.cc
+	src/Tomos/ui/canvas/TCanvasBackend.hh
+	src/Tomos/ui/canvas/TCanvasBackend.cc
 	# Dear ImGui core + GLFW/Vulkan backends + ImGuizmo
 	${imgui_SOURCE_DIR}/imgui.cpp
 	${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -249,7 +271,7 @@ target_link_libraries(Tomos
 		PkgConfig::FFMPEG
 )
 
-# Docked scene editor — separate library (not baked into Tomos).
+# Docked scene editor - separate library (not baked into Tomos).
 set(TOMOS_EDITOR_SOURCES
 	src/Tomos/ui/editor/TSceneEditorContext.hh
 	src/Tomos/ui/editor/TDebugDraw.hh
@@ -284,15 +306,17 @@ else()
 	message(STATUS "TomosEditor: OFF (TOMOS_BUILD_EDITOR=OFF)")
 endif()
 
-# Engine GLSL → SPIR-V (same helper games use for custom shaders).
+# Engine GLSL -> SPIR-V (same helper games use for custom shaders).
 set(TOMOS_ENGINE_GLSL
 	${TOMOS_SHADER_SRC_DIR}/forward.vert
 	${TOMOS_SHADER_SRC_DIR}/forward.frag
-	${TOMOS_SHADER_SRC_DIR}/water.vert
-	${TOMOS_SHADER_SRC_DIR}/water.frag
+	${TOMOS_SHADER_SRC_DIR}/ground.vert
+	${TOMOS_SHADER_SRC_DIR}/ground.frag
 	${TOMOS_SHADER_SRC_DIR}/shadow.vert
 	${TOMOS_SHADER_SRC_DIR}/skinned.vert
 	${TOMOS_SHADER_SRC_DIR}/skinned_shadow.vert
+	${TOMOS_SHADER_SRC_DIR}/shadow_sprite.vert
+	${TOMOS_SHADER_SRC_DIR}/shadow_sprite.frag
 	${TOMOS_SHADER_SRC_DIR}/cluster_cull.comp
 	${TOMOS_SHADER_SRC_DIR}/sprite.vert
 	${TOMOS_SHADER_SRC_DIR}/sprite.frag
@@ -300,6 +324,8 @@ set(TOMOS_ENGINE_GLSL
 	${TOMOS_SHADER_SRC_DIR}/particle.vert
 	${TOMOS_SHADER_SRC_DIR}/particle.frag
 	${TOMOS_SHADER_SRC_DIR}/fullscreen.vert
+	${TOMOS_SHADER_SRC_DIR}/canvas.vert
+	${TOMOS_SHADER_SRC_DIR}/canvas.frag
 	${TOMOS_SHADER_SRC_DIR}/tonemap.frag
 	${TOMOS_SHADER_SRC_DIR}/fog.frag
 	${TOMOS_SHADER_SRC_DIR}/bloom_extract.frag

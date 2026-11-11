@@ -62,7 +62,7 @@ namespace Tomos
             json children = json::array();
             for ( TSceneNode* child : p_node.getChildren() )
             {
-                if ( child != nullptr ) children.push_back( saveNode( *child, p_ctx ) );
+                if ( child != nullptr && !child->m_transient ) children.push_back( saveNode( *child, p_ctx ) );
             }
             j[ "children" ] = std::move( children );
             return j;
@@ -75,18 +75,26 @@ namespace Tomos
                 if ( c == nullptr ) continue;
                 if ( const auto* mesh = dynamic_cast<const TMeshComponent*>( c ) )
                 {
-                    TMeshAssetRef ref{};
-                    if ( p_assets.resolveMesh( mesh->m_mesh, mesh->m_material, ref ) ) p_used.insert( ref.m_assetName );
+                    TMeshAssetRef ref = mesh->m_ref;
+                    if ( ref.empty() ) ( void ) p_assets.resolveMesh( mesh->m_mesh, mesh->m_material, ref );
+                    if ( !ref.empty() ) p_used.insert( ref.m_assetName );
                 }
                 if ( const auto* anim = dynamic_cast<const TAnimatorComponent*>( c ) )
                 {
-                    std::string assetName, clipName;
-                    if ( anim->m_clip != nullptr && p_assets.resolveClip( anim->m_clip, assetName, clipName ) ) p_used.insert( assetName );
+                    TClipAssetRef ref = anim->m_clipRef;
+                    if ( ref.empty() && anim->m_clip != nullptr ) ( void ) p_assets.resolveClip( anim->m_clip, ref );
+                    if ( !ref.empty() ) p_used.insert( ref.m_assetName );
+                    for ( const TAnimState& state : anim->m_stateMachine.m_states )
+                    {
+                        TClipAssetRef sRef = state.m_clipRef;
+                        if ( sRef.empty() && state.m_clip != nullptr ) ( void ) p_assets.resolveClip( state.m_clip, sRef );
+                        if ( !sRef.empty() ) p_used.insert( sRef.m_assetName );
+                    }
                 }
             }
             for ( TSceneNode* child : p_node.getChildren() )
             {
-                if ( child != nullptr ) collectUsedAssets( *child, p_assets, p_used );
+                if ( child != nullptr && !child->m_transient ) collectUsedAssets( *child, p_assets, p_used );
             }
         }
 
@@ -136,7 +144,7 @@ namespace Tomos
         std::unordered_set<std::string> usedAssets;
         for ( TSceneNode* child : p_scene.getChildren() )
         {
-            if ( child != nullptr ) collectUsedAssets( *child, p_assets, usedAssets );
+            if ( child != nullptr && !child->m_transient ) collectUsedAssets( *child, p_assets, usedAssets );
         }
 
         json doc;
@@ -159,7 +167,7 @@ namespace Tomos
         json                 children = json::array();
         for ( TSceneNode* child : p_scene.getChildren() )
         {
-            if ( child != nullptr ) children.push_back( saveNode( *child, ctx ) );
+            if ( child != nullptr && !child->m_transient ) children.push_back( saveNode( *child, ctx ) );
         }
         doc[ "children" ] = std::move( children );
 
@@ -174,7 +182,7 @@ namespace Tomos
             return false;
         }
         out << doc.dump( 2 );
-        TLOG_INFO() << "[TSceneSerializer] Saved scene → " << resolvedPath;
+        TLOG_INFO() << "[TSceneSerializer] Saved scene -> " << resolvedPath;
         return true;
     }
 
@@ -213,7 +221,7 @@ namespace Tomos
                 {
                     if ( TGpuAsset* existing = p_assets.findByPath( path ) )
                     {
-                        // Already loaded under another registry name — alias so refs resolve.
+                        // Already loaded under another registry name - alias so refs resolve.
                         p_assets.aliasAs( name, *existing );
                         continue;
                     }
@@ -239,8 +247,9 @@ namespace Tomos
 
         std::unordered_map<uint64_t, TSceneNode*> byId;
         std::vector<TPendingSkinnedJoints>        pendingSkinned;
+        std::vector<TPendingNodeHandle>           pendingHandles;
 
-        TComponentResolveCtx ctx{ p_assets, p_scene.resources(), &p_gpu, &byId, &p_scene.store(), &pendingSkinned };
+        TComponentResolveCtx ctx{ p_assets, p_scene.resources(), &p_gpu, &byId, &p_scene.store(), &pendingSkinned, &pendingHandles };
 
         if ( doc.contains( "children" ) && doc[ "children" ].is_array() )
         {
@@ -261,8 +270,9 @@ namespace Tomos
             }
         }
 
-        TComponentRegistry::wireSkinnedJoints( pendingSkinned, byId );
-        TLOG_INFO() << "[TSceneSerializer] Loaded scene ← " << resolvedPath << " (" << byId.size() << " nodes)";
+        TComponentRegistry::wireNodeHandles( pendingHandles, byId );
+        TComponentRegistry::wireSkinnedJoints( pendingSkinned, &p_scene.store() );
+        TLOG_INFO() << "[TSceneSerializer] Loaded scene <- " << resolvedPath << " (" << byId.size() << " nodes)";
         return true;
     }
 }  // namespace Tomos

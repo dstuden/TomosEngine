@@ -28,9 +28,12 @@ namespace Tomos
         TMeshSystem() = default;
         ~TMeshSystem() override;
 
-        void setScene( TScene* p_scene ) { m_scene = p_scene; }
-        void setGpu( TVkGpu* p_gpu ) { m_gpu = p_gpu; }
-        void setAssets( TAssetSystem* p_assets ) { m_assets = p_assets; }
+        void bind( const TSystemContext& p_ctx ) override
+        {
+            m_scene  = p_ctx.m_scene;
+            m_gpu    = p_ctx.m_gpu;
+            m_assets = p_ctx.m_assets;
+        }
 
         void componentCreated( TSceneNode& p_node, TComponent& p_component ) override;
         void componentDestroyed( TSceneNode& p_node, TComponent& p_component ) override;

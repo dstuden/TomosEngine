@@ -18,12 +18,15 @@
 #include "Tomos/systems/particle/TParticleEmitterComponent.hh"
 #include "Tomos/systems/physics/TColliderComponent.hh"
 #include "Tomos/systems/physics/TRigidBodyComponent.hh"
+#include "Tomos/systems/physics/TSpringComponent.hh"
 #include "Tomos/systems/script/TScriptComponent.hh"
 #include "Tomos/systems/script/TScriptRegistry.hh"
 #include "Tomos/systems/sprite/TSpriteComponent.hh"
+#include "Tomos/systems/spriterig/TSpriteRigComponent.hh"
+#include "Tomos/systems/texture/TAnimatedTexture.hh"
 #include "Tomos/ui/editor/TAssetBrowserPanel.hh"
 #include "Tomos/ui/editor/TSceneEditorContext.hh"
-#include "Tomos/systems/texture/TAnimatedTexture.hh"
+#include "Tomos/util/math/TDecompose.hh"
 #include "Tomos/util/reflect/TReflectEnum.hh"
 #include "Tomos/util/reflect/TReflectImGui.hh"
 
@@ -79,7 +82,7 @@ namespace Tomos
             {
                 const glm::vec3 p{ pos[ 0 ], pos[ 1 ], pos[ 2 ] };
                 t.setTranslation( p );
-                // Dynamic bodies own sim pose — snap + kill velocity so the
+                // Dynamic bodies own sim pose - snap + kill velocity so the
                 // scrubbed position sticks under gravity between frames.
                 if ( auto* rb = p_node.findComponent<TRigidBodyComponent>() )
                 {
@@ -87,7 +90,7 @@ namespace Tomos
                     {
                         // Physics expects world translation (nested parents).
                         rb->teleportTo( glm::vec3( p_node.worldMatrix()[ 3 ] ) );
-                        rb->m_linearVelocity = glm::vec3( 0.0f );
+                        rb->stop();
                     }
                 }
             }
@@ -99,16 +102,31 @@ namespace Tomos
                     if ( rb->isDynamic() )
                     {
                         rb->teleportTo( glm::vec3( p_node.worldMatrix()[ 3 ] ) );
-                        rb->m_linearVelocity = glm::vec3( 0.0f );
+                        rb->stop();
                     }
                 }
             }
 
             const glm::vec3 eulerRad      = glm::eulerAngles( t.rotation() );
             float           eulerDeg[ 3 ] = { glm::degrees( eulerRad.x ), glm::degrees( eulerRad.y ), glm::degrees( eulerRad.z ) };
+            auto            snapOrient    = [ & ]()
+            {
+                if ( auto* rb = p_node.findComponent<TRigidBodyComponent>() )
+                {
+                    if ( !rb->isDynamic() ) return;
+                    const TTRS world = decomposeTRS( p_node.worldMatrix() );
+                    rb->teleportTo( world.m_translation, world.m_rotation );
+                    rb->stop();
+                }
+            };
             if ( ImGui::DragFloat3( "Rotation (deg)", eulerDeg, 0.5f ) )
             {
                 t.setRotation( glm::quat( glm::vec3( glm::radians( eulerDeg[ 0 ] ), glm::radians( eulerDeg[ 1 ] ), glm::radians( eulerDeg[ 2 ] ) ) ) );
+                snapOrient();
+            }
+            else if ( ImGui::IsItemActive() )
+            {
+                snapOrient();
             }
 
             float scale[ 3 ] = { t.scale().x, t.scale().y, t.scale().z };
@@ -123,7 +141,20 @@ namespace Tomos
             if ( Reflect::editFields( p_cam ) ) p_cam.setDirty();
         }
 
-        void editLight( TLightComponent& p_lit ) { Reflect::editFields( p_lit ); }
+        void editLight( TLightComponent& p_lit, TSceneNode& p_node )
+        {
+            Reflect::editFields( p_lit );
+
+            const glm::mat4& world = p_node.worldMatrix();
+            const glm::vec3  dir   = glm::normalize( glm::vec3( world * glm::vec4( 0.0f, 0.0f, -1.0f, 0.0f ) ) );
+            ImGui::TextDisabled( "World forward (-Z): %.2f  %.2f  %.2f", dir.x, dir.y, dir.z );
+            if ( p_lit.m_type == TLightType::Directional )
+                ImGui::TextDisabled( "Directional: no distance falloff (rotation aims it)." );
+            else if ( p_lit.m_type == TLightType::Spot )
+                ImGui::TextDisabled( "Spot: aims along node forward; range + cones shape the beam." );
+            else if ( p_lit.m_type == TLightType::Ambient )
+                ImGui::TextDisabled( "Ambient: uniform fill (color x intensity); transform ignored." );
+        }
 
         void editMesh( TMeshComponent& p_mesh, bool p_skinned, TSceneEditorContext& p_ctx )
         {
@@ -269,7 +300,7 @@ namespace Tomos
             if ( ImGui::Combo( "Billboard", &mode, Reflect::enumImGuiItems<TBillboardMode>() ) )
                 p_spr.m_mode = Reflect::enumFromIndex<TBillboardMode>( mode );
             int alphaMode = Reflect::enumIndex( p_spr.m_alphaMode );
-            if ( ImGui::Combo( "Alpha", &alphaMode, "Cutout (writes depth)\0Blend (sorted, no depth)\0" ) )
+            if ( ImGui::Combo( "Alpha", &alphaMode, Reflect::enumImGuiItems<TSpriteAlphaMode>() ) )
                 p_spr.m_alphaMode = Reflect::enumFromIndex<TSpriteAlphaMode>( alphaMode );
             if ( p_spr.m_alphaMode == TSpriteAlphaMode::Cutout ) ImGui::SliderFloat( "Alpha cutoff", &p_spr.m_alphaCutoff, 0.01f, 1.0f );
             float rotDeg = glm::degrees( p_spr.m_rotation );
@@ -277,7 +308,22 @@ namespace Tomos
             ImGui::DragFloat2( "UV min", &p_spr.m_uvMin.x, 0.01f );
             ImGui::DragFloat2( "UV max", &p_spr.m_uvMax.x, 0.01f );
             ImGui::Checkbox( "Visible", &p_spr.m_visible );
+            ImGui::Checkbox( "Static", &p_spr.m_static );
+            int shadowMode = Reflect::enumIndex( p_spr.m_shadowMode );
+            if ( ImGui::Combo( "Shadow", &shadowMode, Reflect::enumImGuiItems<TSpriteShadowMode>() ) )
+                p_spr.m_shadowMode = Reflect::enumFromIndex<TSpriteShadowMode>( shadowMode );
+            if ( p_spr.m_shadowMode == TSpriteShadowMode::Upright || p_spr.m_shadowMode == TSpriteShadowMode::Contact )
+                ImGui::SliderFloat( "Contact shadow", &p_spr.m_shadowContactRadius, 0.0f, 1.0f );
             editTexturePath( p_ctx, p_spr.m_texture, p_spr.m_animRef );
+        }
+
+        void editSpriteRig( TSpriteRigComponent& p_rig )
+        {
+            // Rig JSON is hot-reloaded on save; this panel previews clips and facings.
+            Reflect::editFields( p_rig );
+            if ( ImGui::Button( p_rig.m_playing ? "Pause" : "Play" ) ) p_rig.m_playing = !p_rig.m_playing;
+            ImGui::SameLine();
+            if ( ImGui::Button( "Restart" ) ) p_rig.play( p_rig.m_clip, /*p_restart=*/true );
         }
 
         void editParticle( TParticleEmitterComponent& p_p, TSceneEditorContext& p_ctx )
@@ -297,8 +343,8 @@ namespace Tomos
             ImGui::SliderFloat( "Min distance", &p_a.m_minDistance, 0.1f, 10.0f );
             ImGui::SliderFloat( "Max distance", &p_a.m_maxDistance, 1.0f, 80.0f );
 
-            std::string clipPath;
-            if ( p_ctx.m_bag != nullptr )
+            std::string clipPath = p_a.m_clipRef.m_path;
+            if ( clipPath.empty() && p_ctx.m_bag != nullptr )
             {
                 if ( const std::string* p = p_ctx.m_bag->findClipPath( p_a.m_clip ) ) clipPath = *p;
             }
@@ -306,7 +352,9 @@ namespace Tomos
             std::snprintf( pathBuf, sizeof( pathBuf ), "%s", clipPath.c_str() );
             if ( ImGui::InputText( "Clip path", pathBuf, sizeof( pathBuf ), ImGuiInputTextFlags_EnterReturnsTrue ) )
             {
-                if ( p_ctx.m_bag != nullptr ) p_a.m_clip = p_ctx.m_bag->getOrCreateClip( pathBuf );
+                p_a.m_clipRef.m_path = pathBuf;
+                p_a.m_clipRef.m_name.clear();
+                if ( p_ctx.m_bag != nullptr ) p_a.rebind( *p_ctx.m_bag );
             }
             ImGui::Text( "Clip: %s", p_a.m_clip ? p_a.m_clip->m_name.c_str() : "(none)" );
             ImGui::Text( "Playing: %s", p_a.m_playing ? "yes" : "no" );
@@ -320,7 +368,7 @@ namespace Tomos
             float mass = p_b.m_mass;
             if ( ImGui::DragFloat( "Mass", &mass, 0.05f, 0.0f, 1000.0f ) ) p_b.setMass( mass );
             Reflect::editFields( p_b );
-            if ( ImGui::Button( "Zero velocity" ) ) p_b.m_linearVelocity = glm::vec3( 0.0f );
+            if ( ImGui::Button( "Zero velocity" ) ) p_b.stop();
         }
 
         void editCollider( TColliderComponent& p_col )
@@ -333,12 +381,18 @@ namespace Tomos
             if ( p_col.m_shape == TColliderShape::Sphere )
             {
                 ImGui::DragFloat( "Radius (local)", &p_col.m_radius, 0.01f, 0.0f, 100.0f );
-                ImGui::TextDisabled( "× node scale; 0.5 hugs unit sphere" );
+                ImGui::TextDisabled( "x node scale; 0.5 hugs unit sphere" );
+            }
+            else if ( p_col.m_shape == TColliderShape::Capsule || p_col.m_shape == TColliderShape::Cylinder )
+            {
+                ImGui::DragFloat( "Radius (local)", &p_col.m_radius, 0.01f, 0.0f, 100.0f );
+                ImGui::DragFloat( "Half height (local)", &p_col.m_halfHeight, 0.01f, 0.0f, 100.0f );
+                ImGui::TextDisabled( "Local +Y; radius x max(|sx|,|sz|), height x |sy|" );
             }
             else
             {
                 ImGui::DragFloat3( "Half extents (local)", &p_col.m_halfExtents.x, 0.01f, 0.0f, 100.0f );
-                ImGui::TextDisabled( "× node scale; 0.5 hugs unit box. 0 = no volume" );
+                ImGui::TextDisabled( "x node scale; 0.5 hugs unit box. 0 = no volume" );
             }
 
             ImGui::Separator();
@@ -421,7 +475,7 @@ namespace Tomos
                 if ( auto* cam = dynamic_cast<TCameraComponent*>( c ) )
                     editCamera( *cam );
                 else if ( auto* lit = dynamic_cast<TLightComponent*>( c ) )
-                    editLight( *lit );
+                    editLight( *lit, *node );
                 else if ( auto* sk = dynamic_cast<TSkinnedMeshComponent*>( c ) )
                     editMesh( *sk, true, p_ctx );
                 else if ( auto* mesh = dynamic_cast<TMeshComponent*>( c ) )
@@ -430,6 +484,8 @@ namespace Tomos
                     editAnimator( *anim );
                 else if ( auto* spr = dynamic_cast<TSpriteComponent*>( c ) )
                     editSprite( *spr, p_ctx );
+                else if ( auto* rig = dynamic_cast<TSpriteRigComponent*>( c ) )
+                    editSpriteRig( *rig );
                 else if ( auto* part = dynamic_cast<TParticleEmitterComponent*>( c ) )
                     editParticle( *part, p_ctx );
                 else if ( auto* aud = dynamic_cast<TAudioComponent*>( c ) )
@@ -438,6 +494,8 @@ namespace Tomos
                     editRigidBody( *rb );
                 else if ( auto* col = dynamic_cast<TColliderComponent*>( c ) )
                     editCollider( *col );
+                else if ( auto* spring = dynamic_cast<TSpringComponent*>( c ) )
+                    Reflect::editFields( *spring );
                 else if ( auto* sc = dynamic_cast<TScriptComponent*>( c ) )
                 {
                     const std::string name = sc->typeName();
@@ -454,7 +512,7 @@ namespace Tomos
         }
 
         ImGui::Separator();
-        if ( ImGui::BeginCombo( "Add Component", "Select…" ) )
+        if ( ImGui::BeginCombo( "Add Component", "Select..." ) )
         {
             for ( const auto& info : TComponentRegistry::get().types() )
             {
@@ -467,7 +525,7 @@ namespace Tomos
             ImGui::EndCombo();
         }
 
-        if ( ImGui::BeginCombo( "Add Script", "Select…" ) )
+        if ( ImGui::BeginCombo( "Add Script", "Select..." ) )
         {
             const auto& names = TScriptRegistry::get().names();
             if ( names.empty() )

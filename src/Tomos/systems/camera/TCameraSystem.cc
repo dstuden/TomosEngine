@@ -51,7 +51,7 @@ namespace Tomos
 
         if ( actives > 1 )
         {
-            TLOG_WARN() << "[TCameraSystem] " << actives << " cameras marked active — using lowest node id " << bestId << " ('" << bestNode->m_name << "')";
+            TLOG_WARN() << "[TCameraSystem] " << actives << " cameras marked active - using lowest node id " << bestId << " ('" << bestNode->m_name << "')";
         }
 
         m_active     = bestCc;

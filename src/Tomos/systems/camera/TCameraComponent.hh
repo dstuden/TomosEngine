@@ -22,7 +22,7 @@ namespace Tomos
         TProjection m_projection = TProjection::Perspective;
         TOMOS_ANN( Reflect::Degrees{} )
         TOMOS_ANN( Reflect::UiRange{ 10.0f, 120.0f } ) TOMOS_ANN( Reflect::UiLabel{ "FOV (deg)" } ) float m_fov = glm::radians( 60.0f );
-        float m_near                                                                                            = 0.1f;
+        float m_near                                                                                            = 0.05f;
         float m_far                                                                                             = 1000.0f;
         TOMOS_ANN( Reflect::UiLabel{ "Ortho half-height" } ) float m_orthoHalfHeight                            = 5.0f;
 
@@ -39,6 +39,7 @@ namespace Tomos
         }
 
         void setDirty() { m_dirty = true; }
+        void onLoaded() { setDirty(); }
 
     private:
         void recompute( float p_aspect )

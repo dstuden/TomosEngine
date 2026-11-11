@@ -1,6 +1,6 @@
 #version 450
 
-// Additive particle billboards — spherical, vertex-pulled from the GPU particle pool.
+// Additive particle billboards - spherical, vertex-pulled from the GPU particle pool.
 // One indirect draw per texture slot; the compute sim groups alive particles into
 // a contiguous run per slot, so every instance here belongs to pc.texIndex.
 

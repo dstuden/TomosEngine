@@ -11,6 +11,7 @@
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/gpu/vulkan/TVkImage.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
+#include "Tomos/gpu/vulkan/TVkTextureTable.hh"
 #include "Tomos/gpu/vulkan/post/TPostStack.hh"
 
 #if TOMOS_DEBUG
@@ -36,13 +37,19 @@ namespace Tomos
 
         void uploadParticles( uint32_t p_frameIndex, const TFrameState& p_state );
 
+        // Bindless slot for a sprite texture (TSpriteData::m_textureIndex). 0 = default texture.
+        uint32_t textureSlot( const TVkImage* p_texture ) { return m_textureTable.slotFor( p_texture ); }
+        // Bindless table for passes outside the renderer (UI); index it with textureSlot().
+        [[nodiscard]] VkDescriptorSetLayout textureTableLayout() const { return m_textureTable.layout(); }
+        [[nodiscard]] VkDescriptorSet       textureTableSet() const { return m_textureTable.set(); }
+
         [[nodiscard]] TPostStack& postStack() { return m_post; }
 
         void forgetTexture( const TVkImage* p_image );
 
         [[nodiscard]] VkExtent2D renderExtent() const { return m_renderExtent; }
 
-        // Last completed FIF slot — safe while the next frame writes.
+        // Last completed FIF slot - safe while the next frame writes.
         [[nodiscard]] VkImageView sceneColorView() const;
         [[nodiscard]] VkSampler   sceneColorSampler() const;
         [[nodiscard]] TVkImage&       sceneColor( uint32_t p_frameIndex );
@@ -91,6 +98,8 @@ namespace Tomos
         void                       destroyGraphicsPipelines();
         void                       createPipelines();
         void                       initPostStack();
+        void                       resolveMsaaSampleCount();
+        [[nodiscard]] bool         msaaEnabled() const { return m_msaaSamples != VK_SAMPLE_COUNT_1_BIT; }
         [[nodiscard]] TPostContext makePostContext();
 
         void recordShadowPasses( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
@@ -105,7 +114,7 @@ namespace Tomos
 
         [[nodiscard]] static TImgFormat imgFormatFromVk( VkFormat p_format );
 
-        // View+sampler — not TVkImage*, so heap address reuse after bag reload cannot hit a stale set.
+        // View+sampler - not TVkImage*, so heap address reuse after bag reload cannot hit a stale set.
         struct TSpriteTexKey
         {
             VkImageView m_view    = VK_NULL_HANDLE;
@@ -125,11 +134,15 @@ namespace Tomos
 
         TVkGpu& m_gpu;
 
-        VkExtent2D m_renderExtent{};
+        VkExtent2D            m_renderExtent{};
+        VkSampleCountFlagBits m_msaaSamples = VK_SAMPLE_COUNT_1_BIT;
 
-        // Per FIF slot — single copies tore full-screen vertical streaks under overlap.
+        // Per FIF slot - single copies tore full-screen vertical streaks under overlap.
+        // m_hdrA / m_depth are 1x resolve + post sample targets; MSAA pair is geometry-only.
         std::array<TVkImage, g_kFramesInFlight> m_depth{};
+        std::array<TVkImage, g_kFramesInFlight> m_depthMsaa{};
         std::array<TVkImage, g_kFramesInFlight> m_hdrA{};
+        std::array<TVkImage, g_kFramesInFlight> m_hdrMsaa{};
         std::array<TVkImage, g_kFramesInFlight> m_hdrB{};
         std::array<TVkImage, g_kFramesInFlight> m_sceneColor{};
         uint32_t                                m_sceneColorGeneration = 0;
@@ -150,11 +163,13 @@ namespace Tomos
         VkPipelineLayout m_cullPipeLayout         = VK_NULL_HANDLE;
         VkPipelineLayout m_forwardPipeLayout      = VK_NULL_HANDLE;
         VkPipelineLayout m_spritePipeLayout       = VK_NULL_HANDLE;
+        VkPipelineLayout m_shadowSpritePipeLayout = VK_NULL_HANDLE;
         VkPipelineLayout m_particleSimPipeLayout  = VK_NULL_HANDLE;
         VkPipelineLayout m_particleDrawPipeLayout = VK_NULL_HANDLE;
 
         VkPipeline                                                                          m_shadowPipeline        = VK_NULL_HANDLE;
         VkPipeline                                                                          m_skinnedShadowPipeline = VK_NULL_HANDLE;
+        VkPipeline                                                                          m_shadowSpritePipeline  = VK_NULL_HANDLE;
         VkPipeline                                                                          m_cullPipeline          = VK_NULL_HANDLE;
         std::array<TMeshTechniquePipelines, static_cast<size_t>( TMeshTechniqueId::Count )> m_meshTechniques{};
         VkPipeline                                                                          m_spriteCutoutPipeline = VK_NULL_HANDLE;
@@ -163,7 +178,8 @@ namespace Tomos
         VkPipeline                                                                          m_particlePipeline     = VK_NULL_HANDLE;
 
         std::vector<TFrameResources>                                   m_frames;
-        std::unordered_map<TSpriteTexKey, VkDescriptorSet, TSpriteTexKeyHash> m_spriteTexSets;
+        std::unordered_map<TSpriteTexKey, VkDescriptorSet, TSpriteTexKeyHash> m_spriteTexSets;  // particles
+        TVkTextureTable                                                       m_textureTable;  // sprites (bindless)
 
         TPostStack m_post;
 

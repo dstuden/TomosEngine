@@ -30,6 +30,11 @@ namespace Tomos
         void deactivate();
         void computeTransforms();
 
+        void notifySystemsReady();  // calls onSystemsReady() once
+
+        // After default systems are registered and activate() ran; spawn scene content here.
+        virtual void onSystemsReady() {}
+
         // Destroy all pooled nodes/components; root survives empty.
         void clearLevel();
 
@@ -46,6 +51,7 @@ namespace Tomos
         TECS              m_ecsInstance;
         TSceneResourceBag m_resources;
         TLevelStore       m_levelStore;
-        bool              m_active = false;
+        bool              m_active       = false;
+        bool              m_systemsReady = false;
     };
 }  // namespace Tomos

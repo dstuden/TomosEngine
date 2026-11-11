@@ -8,13 +8,28 @@
 namespace Tomos::Reflect
 {
     template<typename>
-    consteval bool hasAnnotation( auto ) { return false; }
+    consteval bool hasAnnotation( auto )
+    {
+        return false;
+    }
 
     template<typename Ann>
-    consteval Ann getAnnotationOr( auto, Ann p_fallback ) { return p_fallback; }
+    consteval Ann getAnnotationOr( auto, Ann p_fallback )
+    {
+        return p_fallback;
+    }
 
     template<typename>
-    consteval ComponentMeta componentMeta() { return {}; }
+    consteval ComponentMeta componentMeta()
+    {
+        return {};
+    }
+
+    template<typename>
+    consteval DataMeta dataMeta()
+    {
+        return {};
+    }
 }  // namespace Tomos::Reflect
 #else
 
@@ -44,20 +59,30 @@ namespace Tomos::Reflect
         auto anns = std::define_static_array( std::meta::annotations_of( p_m ) );
         for ( auto a : anns )
         {
-            if ( std::meta::remove_const( std::meta::dealias( std::meta::type_of( a ) ) ) == ^^Ann )
-                return std::meta::extract<Ann>( a );
+            if ( std::meta::remove_const( std::meta::dealias( std::meta::type_of( a ) ) ) == ^^Ann ) return std::meta::extract<Ann>( a );
         }
         return p_fallback;
+    }
+
+    // Public bases first (recursive), then this type - derived keys overwrite on merge.
+    consteval void collectPublicMembers( std::vector<std::meta::info>& p_out, std::meta::info p_type )
+    {
+        for ( auto b : std::meta::bases_of( p_type, std::meta::access_context::unprivileged() ) )
+        {
+            if ( !std::meta::is_public( b ) ) continue;
+            collectPublicMembers( p_out, std::meta::dealias( std::meta::type_of( b ) ) );
+        }
+        for ( auto m : std::meta::nonstatic_data_members_of( p_type, std::meta::access_context::unprivileged() ) )
+        {
+            if ( std::meta::is_public( m ) ) p_out.push_back( m );
+        }
     }
 
     template<typename T>
     consteval auto publicMembers()
     {
         std::vector<std::meta::info> out;
-        for ( auto m : std::meta::nonstatic_data_members_of( ^^T, std::meta::access_context::unprivileged() ) )
-        {
-            if ( std::meta::is_public( m ) ) out.push_back( m );
-        }
+        collectPublicMembers( out, ^^T );
         return std::define_static_array( out );
     }
 
@@ -98,7 +123,18 @@ namespace Tomos::Reflect
     template<typename T>
     consteval ComponentMeta componentMeta()
     {
-        if constexpr ( hasAnnotation<ComponentMeta>( ^^T ) ) return getAnnotationOr<ComponentMeta>( ^^T, {} );
+        if constexpr ( hasAnnotation<ComponentMeta>( ^^T ) )
+            return getAnnotationOr<ComponentMeta>( ^^T, {
+                                                        } );
+        return {};
+    }
+
+    template<typename T>
+    consteval DataMeta dataMeta()
+    {
+        if constexpr ( hasAnnotation<DataMeta>( ^^T ) )
+            return getAnnotationOr<DataMeta>( ^^T, {
+                                                   } );
         return {};
     }
 }  // namespace Tomos::Reflect

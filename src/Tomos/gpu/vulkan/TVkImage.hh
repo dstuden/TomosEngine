@@ -11,16 +11,17 @@ namespace Tomos
 {
     struct TVkImageDesc
     {
-        uint32_t   m_width{};
-        uint32_t   m_height{};
-        uint32_t   m_layers    = 1;  // > 1 creates a 2D array image
-        uint32_t   m_mipLevels = 1;
-        TImgFormat m_format;
-        TImgUsage  m_usage;
-        TTexFilter m_filter  = TTexFilter::Linear;
-        TTexAddr   m_addr    = TTexAddr::Clamp;
-        bool       m_sampled = false;  // Whether to create a VkSampler
-        bool       m_shadow  = false;  // Comparison sampler for shadow maps
+        uint32_t              m_width{};
+        uint32_t              m_height{};
+        uint32_t              m_layers    = 1;  // > 1 creates a 2D array image
+        uint32_t              m_mipLevels = 1;
+        TImgFormat            m_format;
+        TImgUsage             m_usage;
+        TTexFilter            m_filter  = TTexFilter::Linear;
+        TTexAddr              m_addr    = TTexAddr::Clamp;
+        bool                  m_sampled = false;  // Whether to create a VkSampler
+        bool                  m_shadow  = false;  // Comparison sampler for shadow maps
+        VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
     };
 
     class TVkImage

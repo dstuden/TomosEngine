@@ -9,7 +9,7 @@
 
 namespace Tomos
 {
-    // Update bottom→top; events top→bottom. Layers below m_layerInsertIdx; overlays above.
+    // Update bottom->top; events top->bottom. Layers below m_layerInsertIdx; overlays above.
     class TLayerStack
     {
     public:

@@ -14,8 +14,10 @@ namespace Tomos
 
     enum class TColliderShape : int
     {
-        Sphere = 0,
-        Box    = 1,  // OBB (node world rotation)
+        Sphere   = 0,
+        Box      = 1,  // OBB
+        Capsule  = 2,
+        Cylinder = 3,
     };
 
     // Trigger pair lifecycle (TPhysicsSystem fixed step).
@@ -28,13 +30,15 @@ namespace Tomos
 
     using TOverlapCallback = std::function<void( TSceneNode& p_self, TSceneNode& p_other, TOverlapPhase p_phase )>;
 
-    // World pose from node transform. m_radius/m_halfExtents are local (× scale).
+    // World pose from node transform. Sizes are local (x scale).
+    // Capsule/Cylinder: m_radius (XZ) + m_halfHeight (Y shaft); tip-to-tip capsule ~ 2*(halfHeight+radius).
     class TOMOS_ANN( Reflect::ComponentMeta{ "collider", "Collider" } ) TColliderComponent : public TComponent
     {
     public:
         TColliderShape m_shape = TColliderShape::Box;
 
         float     m_radius      = 0.5f;
+        TOMOS_ANN( Reflect::UiLabel{ "Half height" } ) float m_halfHeight       = 0.5f;
         TOMOS_ANN( Reflect::UiLabel{ "Half extents" } ) glm::vec3 m_halfExtents = { 0.5f, 0.5f, 0.5f };
 
         TOMOS_ANN( Reflect::UiLabel{ "Trigger" } ) bool m_isTrigger = false;

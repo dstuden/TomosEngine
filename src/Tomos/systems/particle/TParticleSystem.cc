@@ -60,7 +60,7 @@ namespace Tomos
         }
         if ( bagGen == m_bagGen ) return;
 
-        // Bag clear retires images. Null component borrows (do not releaseTexture —
+        // Bag clear retires images. Null component borrows (do not releaseTexture -
         // the bag already destroyed them) and wipe the slot table so populate cannot UAF.
         for ( const auto& [ emitter, node ] : m_emitters )
         {
@@ -145,7 +145,7 @@ namespace Tomos
         {
             if ( !m_overflowWarned )
             {
-                TLOG_WARN() << "[TParticleSystem] Particle texture slots full (" << g_kMaxParticleTextures << ") — falling back to default sampler";
+                TLOG_WARN() << "[TParticleSystem] Particle texture slots full (" << g_kMaxParticleTextures << ") - falling back to default sampler";
                 m_overflowWarned = true;
             }
             return 0;
@@ -205,7 +205,7 @@ namespace Tomos
             p_state.m_emitters.push_back( data );
         }
 
-        if ( truncatedEmitters ) TLOG_WARN() << "[TParticleSystem] Emitter cap reached (" << g_kMaxEmitters << ") — dropping remaining emitters";
+        if ( truncatedEmitters ) TLOG_WARN() << "[TParticleSystem] Emitter cap reached (" << g_kMaxEmitters << ") - dropping remaining emitters";
 
         p_state.m_particleTextures = m_textures;
     }

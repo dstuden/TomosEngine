@@ -8,11 +8,11 @@
 namespace Tomos
 {
     // Point-light shadows use six consecutive layers in the 2D shadow-map array
-    // (one 90° face each).  Face order and up vectors must match point_shadow.glsl.
+    // (one 90 deg face each). Face order and up vectors must match point_shadow.glsl.
     inline constexpr uint32_t g_kPointShadowFaces = 6;
     inline constexpr float    g_kPointShadowNear  = 0.1f;
 
-    // +X, -X, +Y, -Y, +Z, -Z — same convention as a GLES/Vulkan cubemap.
+    // +X, -X, +Y, -Y, +Z, -Z - same convention as a GLES/Vulkan cubemap.
     inline void pointShadowFaceBasis( uint32_t p_face, glm::vec3& p_target, glm::vec3& p_up )
     {
         switch ( p_face % g_kPointShadowFaces )

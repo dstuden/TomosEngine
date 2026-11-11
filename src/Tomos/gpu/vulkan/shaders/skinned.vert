@@ -34,7 +34,7 @@ void main()
 {
     const Instance inst = instances[ gl_InstanceIndex ];
 
-    // Bone matrices are jointWorld * inverseBind — already world-space.
+    // Bone matrices are jointWorld * inverseBind - already world-space.
     mat4 skin =
             inWeights.x * bones[ inst.boneOffset + inJoints.x ] +
             inWeights.y * bones[ inst.boneOffset + inJoints.y ] +

@@ -25,9 +25,7 @@ namespace Tomos
         m_scene->resources().clear( gpu );
         m_scene         = m_switchToScene();
         m_switchToScene = nullptr;
-        // Same path as TSceneLayer::onAttach — switched scenes need ECS systems.
-        TSceneLayer::registerDefaultSystems( *m_scene );
-        m_scene->activate();
+        TSceneLayer::startScene( *m_scene );
     }
 
     void TSceneManager::shutdown()

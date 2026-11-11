@@ -41,7 +41,7 @@ namespace Tomos
         std::vector<glm::mat4>   m_inverseBindMatrices;
     };
 
-    // Named glTF package — sole owner of meshes/materials/textures/clips + prefab template.
+    // Named glTF package - sole owner of meshes/materials/textures/clips + prefab template.
     // Ownership split: see TAssetHandles.hh.
     struct TGpuAsset
     {
@@ -72,7 +72,7 @@ namespace Tomos
     };
 
     // Global GPU asset registry (not an ECS system). Do not put sprite/particle
-    // textures or audio here — use TScene::resources().
+    // textures or audio here - use TScene::resources().
     class TAssetSystem
     {
     public:

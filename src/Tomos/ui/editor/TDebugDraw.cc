@@ -8,7 +8,7 @@ namespace Tomos
         if ( clip.w <= 1e-5f ) return false;
 
         const glm::vec3 ndc = glm::vec3( clip ) / clip.w;
-        // Vulkan Y is already flipped in the camera proj → same Y-down as ImGui.
+        // Vulkan Y is already flipped in the camera proj -> same Y-down as ImGui.
         p_out.x = p_panelPos.x + ( ndc.x * 0.5f + 0.5f ) * p_panelSize.x;
         p_out.y = p_panelPos.y + ( ndc.y * 0.5f + 0.5f ) * p_panelSize.y;
         return true;

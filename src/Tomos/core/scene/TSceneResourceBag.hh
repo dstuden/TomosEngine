@@ -33,8 +33,12 @@ namespace Tomos
         TVkImage*          findImage( const std::string& p_path ) const;
         const std::string* findImagePath( const TVkImage* p_image ) const;
 
-        // On failure returns gpu.missingTexture() without caching in ownership maps.
-        TVkImage* loadImage( TVkGpu& p_gpu, const std::string& p_path );
+        // Fill empty anim-texture ref path from a bag-owned image (scene save).
+        void fillAnimRefFromImage( TBagAnimatedTextureRef& p_ref, const TVkImage* p_image ) const;
+
+        // Path-deduped. On failure: missingTexture() if required, else nullptr.
+        TVkImage* loadImage( TVkGpu& p_gpu, const std::string& p_path, TTexAddr p_addr = TTexAddr::Clamp, bool p_required = true,
+                             TTexFilter p_filter = TTexFilter::Linear );
 
         // New animated instance each call (independent playback). nullptr on failure.
         TAnimatedTexture* createAnimatedTexture( TVkGpu& p_gpu, const std::string& p_path, const TBagAnimatedTextureRef& p_opts = {} );
@@ -45,12 +49,12 @@ namespace Tomos
         // Advance only animated textures whose TVkImage* appears in p_inUse.
         void tickAnimatedTextures( TVkGpu& p_gpu, float p_dt, const std::unordered_set<const TVkImage*>& p_inUse );
 
-        // Static → loadImage (path-deduped). Animated + p_shared → one instance per path
-        // (opts at create only; cache hits do not applyOpts). Animated + !p_shared → unique.
-        // On failure returns gpu.missingTexture() (not retained — do not releaseTexture it).
+        // Static -> loadImage (path-deduped). Animated + p_shared -> one instance per path
+        // (opts at create only; cache hits do not applyOpts). Animated + !p_shared -> unique.
+        // On failure returns gpu.missingTexture() (not retained - do not releaseTexture it).
         TVkImage* resolveTexture( TVkGpu& p_gpu, const std::string& p_path, const TBagAnimatedTextureRef& p_opts = {}, bool p_shared = true );
 
-        // Replace p_image with resolve(ref): same-path early-out (applyOpts only — inspector
+        // Replace p_image with resolve(ref): same-path early-out (applyOpts only - inspector
         // edits that assignment), otherwise acquire new and releaseTexture the previous borrow.
         void bindTexture( TVkGpu& p_gpu, const TVkImage*& p_image, const TBagAnimatedTextureRef& p_ref, bool p_shared = true );
 
