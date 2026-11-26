@@ -19,6 +19,7 @@ namespace Tomos
         [[nodiscard]] const char* name() const override { return "Bloom"; }
 
         void onResize( const TPostContext& p_ctx ) override;
+        void releaseTargets( TVkGpu& p_gpu ) override;
         void record( VkCommandBuffer p_cmd, TPostContext& p_ctx ) override;
         void destroy() override;
 

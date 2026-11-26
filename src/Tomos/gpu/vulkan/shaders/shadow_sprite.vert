@@ -34,8 +34,10 @@ layout( location = 4 ) flat out uint  vTex;
 const float kMinSunSin = 0.1;
 const float kMinSunCos = 0.15;
 
-// Contact disc: faces the light, offset this far along the ray so it clears receiver bias.
 const float kContactDist = 0.8;
+
+const float kMaxPointShadowLen = 2.0;
+const float kMinPointLightH    = 0.05;
 
 void emit( vec3 p_worldPos )
 {
@@ -51,7 +53,7 @@ void main()
     const bool upright  = spr.shadowMode == k_shadowUpright;
     const bool contact  = spr.shadowMode == k_shadowContact;
     const bool castCard = upright || spr.shadowMode == k_shadowAsRendered;
-    const bool castDisc = ( upright || contact ) && spr.shadowContactRadius > 0.0;
+    const bool castDisc = ( upright || contact ) && spr.shadowContactRadius > 0.0 && pc.light.w < 0.5;
     if ( blob ? !castDisc : !castCard )
     {
         gl_Position = vec4( 0.0 );  // degenerate: not cast
@@ -89,14 +91,33 @@ void main()
 
     if ( blob )
     {
-        const float r      = spr.shadowContactRadius * spr.size.x;
-        const vec2  k      = k_corners[ vertex ];  // +/-0.5
-        const vec3  discUp = cross( toLight, right );
-        emit( base + toLight * kContactDist + ( k.x * 2.0 * r ) * right + ( k.y * 2.0 * r ) * discUp );
+        const float r       = spr.shadowContactRadius * spr.size.x;
+        const vec2  k       = k_corners[ vertex ];  // +/-0.5
+        const vec3  forward = cross( right, vec3( 0.0, 1.0, 0.0 ) );
+        emit( base + toLight * kContactDist + ( k.x * 2.0 * r ) * right + ( k.y * 2.0 * r ) * forward );
         return;
     }
 
-    const float cosElev = max( length( toLight.xz ), kMinSunCos );
-    const vec2  corner  = spriteCorner( spr, vertex );
-    emit( base + corner.x * right + vec3( 0.0, ( corner.y - bottom ) / cosElev, 0.0 ) );
+    float heightScale;
+    if ( pc.light.w > 0.5 )
+    {
+        const float lightH = pc.light.y - base.y;
+        if ( lightH < kMinPointLightH )
+        {
+            gl_Position = vec4( 0.0 );
+            return;
+        }
+        const float h       = spr.size.y;
+        const float d       = length( pc.light.xz - base.xz );
+        const float maxLen  = kMaxPointShadowLen * h;
+        const float trueLen = h < lightH ? h * d / ( lightH - h ) : maxLen;
+        const float len     = min( trueLen, maxLen );
+        heightScale         = lightH * len / ( ( d + len ) * h );
+    }
+    else
+    {
+        heightScale = 1.0 / max( length( toLight.xz ), kMinSunCos );
+    }
+    const vec2 corner = spriteCorner( spr, vertex );
+    emit( base + corner.x * right + vec3( 0.0, ( corner.y - bottom ) * heightScale, 0.0 ) );
 }

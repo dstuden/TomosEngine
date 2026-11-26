@@ -88,6 +88,13 @@ namespace Tomos
         }
     }
 
+    void TPostBloom::releaseTargets( TVkGpu& p_gpu )
+    {
+        for ( auto& chain : m_mips )
+            for ( TVkImage& mip : chain )
+                if ( mip.valid() ) p_gpu.retire( std::move( mip ) );
+    }
+
     void TPostBloom::onResize( const TPostContext& p_ctx )
     {
         ensurePipelines( p_ctx );

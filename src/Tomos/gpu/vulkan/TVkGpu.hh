@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "Tomos/gpu/TGpuEnums.hh"
 #include "Tomos/gpu/vulkan/TRenderDestination.hh"
 #include "Tomos/gpu/vulkan/TVkBuffer.hh"
 #include "Tomos/gpu/vulkan/TVkImage.hh"
@@ -76,14 +77,6 @@ namespace Tomos
         TVkGpu( const TVkGpu& )            = delete;
         TVkGpu& operator=( const TVkGpu& ) = delete;
 
-        // User-facing swapchain present policy -> VkPresentModeKHR with fallbacks.
-        enum class TSwapchainPresentPolicy
-        {
-            Fifo,
-            Mailbox,
-            Immediate,
-        };
-
         [[nodiscard]] uint32_t viewportWidth() const { return m_renderExtent.width; }
         [[nodiscard]] uint32_t viewportHeight() const { return m_renderExtent.height; }
         [[nodiscard]] float    aspectRatio() const
@@ -105,6 +98,8 @@ namespace Tomos
 
         // Destroy all retired objects now (device must be idle).
         void flushRetire();
+
+        [[nodiscard]] bool deviceIdle() const { return m_deviceIdle; }
 
         [[nodiscard]] VkDevice          device() const { return m_device; }
         [[nodiscard]] VkPhysicalDevice  physDevice() const { return m_physDevice; }
@@ -129,13 +124,11 @@ namespace Tomos
 
         [[nodiscard]] TRenderDestination makeSceneColorDestination() const;
 
-        [[nodiscard]] TSwapchainPresentPolicy swapchainPresentPolicy() const { return m_presentPolicy; }
-        void                                  setSwapchainPresentPolicy( TSwapchainPresentPolicy p_policy );
-        [[nodiscard]] VkPresentModeKHR        activePresentMode() const { return m_activePresentMode; }
+        [[nodiscard]] TPresentPolicy   swapchainPresentPolicy() const { return m_presentPolicy; }
+        void                           setSwapchainPresentPolicy( TPresentPolicy p_policy );
+        [[nodiscard]] VkPresentModeKHR activePresentMode() const { return m_activePresentMode; }
 
-        static TSwapchainPresentPolicy presentPolicyFromString( const std::string& p_s );
-        static const char*             presentPolicyToString( TSwapchainPresentPolicy p_policy );
-        static const char*             vkPresentModeName( VkPresentModeKHR p_mode );
+        static const char* vkPresentModeName( VkPresentModeKHR p_mode );
 
         // Called after a successful swapchain recreate (e.g. ImGui SetMinImageCount).
         void setSwapchainRebuildHook( std::function<void( uint32_t )> p_hook ) { m_swapchainRebuildHook = std::move( p_hook ); }
@@ -257,7 +250,7 @@ namespace Tomos
         VkExtent2D               m_renderExtent{};  // may differ from swap (HDR/post/camera)
         TRenderDestination       m_renderDestination{};
 
-        TSwapchainPresentPolicy m_presentPolicy      = TSwapchainPresentPolicy::Mailbox;
+        TPresentPolicy                  m_presentPolicy      = TPresentPolicy::Mailbox;
         VkPresentModeKHR        m_activePresentMode  = VK_PRESENT_MODE_FIFO_KHR;
         std::function<void( uint32_t )> m_swapchainRebuildHook;
 
@@ -287,6 +280,7 @@ namespace Tomos
 
         bool     m_validation           = false;
         uint32_t m_requestedMsaa        = 4;
+        bool     m_deviceIdle           = false;
         bool     m_swapchainDirty       = false;
         bool     m_renderExtentDirty    = false;
         bool     m_firstUiSwapchainPass = true;

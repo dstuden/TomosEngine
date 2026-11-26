@@ -7,17 +7,9 @@
 #include <vector>
 
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
-#include "Tomos/util/reflect/TReflectEnum.hh"
 
 namespace Tomos
 {
-    TVkGpu::TSwapchainPresentPolicy TVkGpu::presentPolicyFromString( const std::string& p_s )
-    {
-        return Reflect::enumParseLowerOr<TSwapchainPresentPolicy>( p_s, TSwapchainPresentPolicy::Mailbox );
-    }
-
-    const char* TVkGpu::presentPolicyToString( TSwapchainPresentPolicy p_policy ) { return Reflect::enumNameLowerOr( p_policy, "mailbox" ).data(); }
-
     const char* TVkGpu::vkPresentModeName( VkPresentModeKHR p_mode )
     {
         switch ( p_mode )
@@ -41,13 +33,13 @@ namespace Tomos
 
         switch ( m_presentPolicy )
         {
-            case TSwapchainPresentPolicy::Fifo:
+            case TPresentPolicy::Fifo:
                 return VK_PRESENT_MODE_FIFO_KHR;
-            case TSwapchainPresentPolicy::Immediate:
+            case TPresentPolicy::Immediate:
                 if ( has( VK_PRESENT_MODE_IMMEDIATE_KHR ) ) return VK_PRESENT_MODE_IMMEDIATE_KHR;
                 if ( has( VK_PRESENT_MODE_FIFO_RELAXED_KHR ) ) return VK_PRESENT_MODE_FIFO_RELAXED_KHR;
                 return VK_PRESENT_MODE_FIFO_KHR;
-            case TSwapchainPresentPolicy::Mailbox:
+            case TPresentPolicy::Mailbox:
             default:
                 if ( has( VK_PRESENT_MODE_MAILBOX_KHR ) ) return VK_PRESENT_MODE_MAILBOX_KHR;
                 return VK_PRESENT_MODE_FIFO_KHR;
@@ -336,7 +328,7 @@ namespace Tomos
         setRenderDestination( dest, p_waitIdle );
     }
 
-    void TVkGpu::setSwapchainPresentPolicy( TSwapchainPresentPolicy p_policy )
+    void TVkGpu::setSwapchainPresentPolicy( TPresentPolicy p_policy )
     {
         if ( m_presentPolicy == p_policy ) return;
         m_presentPolicy  = p_policy;

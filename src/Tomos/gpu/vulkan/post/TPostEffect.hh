@@ -60,6 +60,8 @@ namespace Tomos
 
         virtual void onResize( const TPostContext& p_ctx ) = 0;
 
+        virtual void releaseTargets( TVkGpu& /*p_gpu*/ ) {}
+
         virtual void record( VkCommandBuffer p_cmd, TPostContext& p_ctx ) = 0;
 
         virtual void destroy() {}

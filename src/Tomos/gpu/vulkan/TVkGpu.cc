@@ -97,6 +97,7 @@ namespace Tomos
     {
         if ( m_device != VK_NULL_HANDLE ) vkDeviceWaitIdle( m_device );
         flushRetire();
+        m_deviceIdle = true;
     }
 
     uint32_t TVkGpu::retireSlotIndex() const
@@ -292,6 +293,7 @@ namespace Tomos
         submitInfo.pSignalSemaphores    = &m_renderDoneSems[ m_imageIndex ];
 
         vkQueueSubmit( m_graphicsQueue, 1, &submitInfo, frame.m_fence );
+        m_deviceIdle = false;
 
         for ( auto& slot : m_uploadSlots ) slot.m_semSignaled = false;
 

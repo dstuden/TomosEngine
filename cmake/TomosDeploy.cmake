@@ -164,31 +164,27 @@ function(tomos_deploy_runtime APP)
 
 	set(_all_shader_targets TomosShaders ${_shader_targets})
 	list(REMOVE_DUPLICATES _all_shader_targets)
-	add_dependencies(${APP} ${_all_shader_targets})
 
-	# Engine SPIR-V -> bin/shaders/
-	add_custom_command(TARGET ${APP} POST_BUILD
+	set(_shader_copy_cmds
 		COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${APP}>/shaders"
-		COMMAND ${CMAKE_COMMAND} -E copy_directory
-			"${_engine_shader_dir}"
-			"$<TARGET_FILE_DIR:${APP}>/shaders"
-		COMMENT "Deploying TomosShaders to $<TARGET_FILE_DIR:${APP}>/shaders"
-		VERBATIM
+		COMMAND ${CMAKE_COMMAND} -E copy_directory "${_engine_shader_dir}" "$<TARGET_FILE_DIR:${APP}>/shaders"
 	)
-
 	foreach(_st IN LISTS _shader_targets)
 		get_property(_dir TARGET ${_st} PROPERTY TOMOS_SHADER_OUTPUT_DIR)
 		if(NOT _dir)
 			message(FATAL_ERROR "tomos_deploy_runtime: '${_st}' has no TOMOS_SHADER_OUTPUT_DIR (use tomos_compile_shaders)")
 		endif()
-		add_custom_command(TARGET ${APP} POST_BUILD
-			COMMAND ${CMAKE_COMMAND} -E copy_directory
-				"${_dir}"
-				"$<TARGET_FILE_DIR:${APP}>/shaders"
-			COMMENT "Deploying ${_st} shaders to $<TARGET_FILE_DIR:${APP}>/shaders"
-			VERBATIM
+		list(APPEND _shader_copy_cmds
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${_dir}" "$<TARGET_FILE_DIR:${APP}>/shaders"
 		)
 	endforeach()
+	add_custom_target(${APP}_deploy_shaders ALL
+		${_shader_copy_cmds}
+		COMMENT "Deploying shaders to $<TARGET_FILE_DIR:${APP}>/shaders"
+		VERBATIM
+	)
+	add_dependencies(${APP}_deploy_shaders ${_all_shader_targets})
+	add_dependencies(${APP} ${APP}_deploy_shaders)
 
 	if(_engine_resources)
 		add_custom_command(TARGET ${APP} POST_BUILD

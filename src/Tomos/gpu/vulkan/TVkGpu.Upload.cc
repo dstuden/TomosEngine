@@ -177,6 +177,7 @@ namespace Tomos
 
         if ( vkQueueSubmit( m_graphicsQueue, 1, &submitInfo, slot.m_fence ) != VK_SUCCESS )
             throw std::runtime_error( "[TVkGpu] Upload batch submit failed" );
+        m_deviceIdle = false;
 
         slot.m_inFlight    = true;
         slot.m_semSignaled = true;
