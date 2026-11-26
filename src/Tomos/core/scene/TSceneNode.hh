@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -12,6 +13,8 @@
 
 #include "Tomos/core/ecs/TECS.hh"
 #include "Tomos/systems/TComponent.hh"
+#include "Tomos/util/memory/TArenaAllocator.hh"
+#include "Tomos/util/memory/TFrameAllocator.hh"
 #include "Tomos/util/memory/THandle.hh"
 #include "Tomos/util/memory/TLevelStore.hh"
 #include "Tomos/util/transform/TTransform.hh"
@@ -65,6 +68,34 @@ namespace Tomos
         TSceneNode*       findByName( std::string_view p_name );
         const TSceneNode* findByName( std::string_view p_name ) const;
 
+        template<std::predicate<TSceneNode&> Fn>
+        void visitSubtree( Fn&& p_fn )
+        {
+            auto walk = [ & ]( auto& p_stack )
+            {
+                p_stack.push_back( this );
+                while ( !p_stack.empty() )
+                {
+                    TSceneNode* node = p_stack.back();
+                    p_stack.pop_back();
+                    if ( !p_fn( *node ) ) continue;
+                    for ( TSceneNode* child : node->m_children )
+                        if ( child != nullptr ) p_stack.push_back( child );
+                }
+            };
+
+            if ( TFrameAllocator* fa = TFrameAllocator::current() )
+            {
+                TArenaVector<TSceneNode*> stack( TArenaAllocator<TSceneNode*>( fa->arena() ) );
+                walk( stack );
+                return;
+            }
+            std::vector<TSceneNode*> stack;
+            walk( stack );
+        }
+
+        [[nodiscard]] bool attachedTo( const TECS& p_ecs ) const { return m_ecs == &p_ecs; }
+
         void setId( uint64_t p_id );
 
         static uint64_t allocateId();
@@ -76,8 +107,8 @@ namespace Tomos
             static_assert( std::is_base_of_v<TComponent, T>, "T must derive from TComponent" );
             if ( m_store == nullptr ) throw std::runtime_error( "emplaceComponent requires a level store (use TScene::createNode)" );
             T* comp = m_store->createComponent<T>( std::forward<Args>( p_args )... );
-            if ( m_ecs != nullptr ) m_ecs->registerComponent( *this, *comp );
             m_components.push_back( comp );
+            if ( m_ecs != nullptr ) m_ecs->registerComponent( *this, *comp );
             return *comp;
         }
 

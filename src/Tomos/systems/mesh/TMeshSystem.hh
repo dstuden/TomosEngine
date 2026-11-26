@@ -11,9 +11,7 @@
 
 namespace Tomos
 {
-    class TAnimatedTextureSystem;
     class TAssetSystem;
-    class TFrameState;
     class TScene;
     class TVkGpu;
     class TVkMaterial;
@@ -22,8 +20,6 @@ namespace Tomos
     // Blend batches opaque/mask; blend materials stay one instance per draw.
     class TMeshSystem : public TTypedSystem<TMeshComponent>
     {
-        friend class TAnimatedTextureSystem;
-
     public:
         TMeshSystem() = default;
         ~TMeshSystem() override;
@@ -40,15 +36,17 @@ namespace Tomos
 
         void lateUpdate( float p_dt ) override;
 
-        void populate( TFrameState& p_state ) const;
+        void populate( TFrameState& p_state, const TPopulateCtx& p_ctx ) override;
+
+        [[nodiscard]] TSystemPhaseMask pausedPhases() const override { return phaseMask( TSystemPhase::Late ); }
 
         // Override-material cache size (descriptor sets). Used by --verify.
         [[nodiscard]] size_t overrideMaterialCount() const { return m_overrideMaterials.size(); }
 
     private:
-        [[nodiscard]] const TVkMaterial* materialFor( const TMeshComponent& p_mc ) const;
-        void                             syncOverrideCache() const;
-        void                             clearOverrideMaterials() const;
+        [[nodiscard]] const TVkMaterial* materialFor( const TMeshComponent& p_mc );
+        void                             syncOverrideCache();
+        void                             clearOverrideMaterials();
 
         TScene*       m_scene  = nullptr;
         TVkGpu*       m_gpu    = nullptr;
@@ -57,9 +55,6 @@ namespace Tomos
         std::unordered_map<TMeshComponent*, TSceneNode*> m_meshes;
         std::vector<TSkinnedMeshComponent*>              m_skinned;
 
-        // Cache of materials with texture overrides. Keyed by base + override images.
-        // Mutable so populate() can create clones on demand.
-        // Dropped when bag or asset generation bumps (stale base/override pointers).
         using TOverrideKey = std::tuple<const TVkMaterial*, const TVkImage*, const TVkImage*>;
         struct TOverrideKeyHash
         {
@@ -71,8 +66,8 @@ namespace Tomos
                 return h0 ^ ( h1 << 1 ) ^ ( h2 << 2 );
             }
         };
-        mutable std::unordered_map<TOverrideKey, std::unique_ptr<TVkMaterial>, TOverrideKeyHash> m_overrideMaterials;
-        mutable TResourceGeneration                                                              m_overrideBagGen    = 0;
-        mutable TResourceGeneration                                                              m_overrideAssetGen = 0;
+        std::unordered_map<TOverrideKey, std::unique_ptr<TVkMaterial>, TOverrideKeyHash> m_overrideMaterials;
+        TResourceGeneration                                                              m_overrideBagGen   = 0;
+        TResourceGeneration                                                              m_overrideAssetGen = 0;
     };
 }  // namespace Tomos

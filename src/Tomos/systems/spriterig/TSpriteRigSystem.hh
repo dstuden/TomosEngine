@@ -15,7 +15,6 @@ namespace Tomos
     class TScene;
     class TSceneNode;
     class TVkGpu;
-    struct TFrameState;
 
     // Plays sprite rigs into the frame's sprite buffer (one record per part, plus a body
     // shadow), facing the camera-relative direction of each rig's heading. Rig JSON files hot-reload.
@@ -33,8 +32,7 @@ namespace Tomos
 
         void update( float p_dt ) override;
 
-        // Must run after TSpriteSystem::populate (appends to its buffer and batches).
-        void populate( TFrameState& p_state ) const;
+        void populate( TFrameState& p_state, const TPopulateCtx& p_ctx ) override;
 
         // Loaded rig for p_path (loaded on first use), or null.
         const TSpriteRigAsset* rig( const std::string& p_path ) const;

@@ -146,7 +146,7 @@ namespace Tomos
         }
     }
 
-    void TSpriteRigSystem::populate( TFrameState& p_state ) const
+    void TSpriteRigSystem::populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ )
     {
         TOMOS_HEAP_PROBE( "spriterig.populate" );
         if ( m_rigs.empty() ) return;
@@ -159,6 +159,7 @@ namespace Tomos
 
         // Body shadows are emitted after all parts so each list stays contiguous.
         TArenaVector<TSpriteData> shadows{ TArenaAllocator<TSpriteData>( TFrameAllocator::get().arena() ) };
+        const auto                firstOwn = static_cast<uint32_t>( p_state.m_sprites.size() );
 
         for ( const auto& [ rc, entry ] : m_rigs )
         {
@@ -222,14 +223,14 @@ namespace Tomos
                 data.m_shadowAlphaCutoff = g_kPartCutoff;
                 data.m_textureIndex      = renderer != nullptr ? renderer->textureSlot( pose.m_image ) : 0u;
                 data.m_layerBias         = static_cast<float>( pose.m_layer ) * g_kLayerStep;
-                appendSpriteBatched( p_state.m_sprites, p_state.m_spriteBatches, data );
+                appendSpriteBatched( p_state.m_sprites, p_state.m_spriteBatches, firstOwn, data );
             }
         }
 
         for ( const TSpriteData& shadow : shadows )
         {
             if ( p_state.m_sprites.size() >= g_kMaxSprites ) break;
-            appendSpriteBatched( p_state.m_sprites, p_state.m_shadowSpriteBatches, shadow );
+            appendSpriteBatched( p_state.m_sprites, p_state.m_shadowSpriteBatches, firstOwn, shadow );
         }
     }
 }  // namespace Tomos

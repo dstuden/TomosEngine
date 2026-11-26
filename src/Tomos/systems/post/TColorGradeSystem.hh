@@ -21,9 +21,8 @@ namespace Tomos
             m_grades.erase( &dynamic_cast<TColorGradeComponent&>( p_component ) );
         }
 
-        void populate( TFrameState& p_state ) const
+        void populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ ) override
         {
-            p_state.m_grade.reset();
             for ( const TColorGradeComponent* g : m_grades )
             {
                 if ( !g->m_enabled ) continue;

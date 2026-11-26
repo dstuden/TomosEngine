@@ -236,6 +236,7 @@ namespace Tomos
         TDebugView                 m_debugMode{ TDebugView::None };
         uint32_t                   m_meshesTotal{ 0 };  // before frustum cull
         uint32_t                   m_meshesCulled{ 0 };  // rejected by frustum
+        uint32_t                   m_shadowSlotsUsed{ 0 };
         std::vector<TDrawCall>     m_drawCalls;
         std::vector<TInstanceData> m_instances;
         std::vector<glm::mat4>     m_bones;  // flattened bone palettes for skinned draws
@@ -248,5 +249,23 @@ namespace Tomos
         // Stable particle texture slots (index 0 = nullptr -> default white).
         // Copied from TParticleSystem each frame for the additive draw binds.
         std::vector<const TVkImage*> m_particleTextures;
+
+        void beginPopulate()
+        {
+            m_ambient = glm::vec3( 0.0f );
+            m_grade.reset();
+            m_particleDt      = 0.0f;
+            m_meshesTotal     = 0;
+            m_meshesCulled    = 0;
+            m_shadowSlotsUsed = 0;
+            m_drawCalls.clear();
+            m_instances.clear();
+            m_bones.clear();
+            m_lights.clear();
+            m_sprites.clear();
+            m_spriteBatches.clear();
+            m_shadowSpriteBatches.clear();
+            m_emitters.clear();
+        }
     };
 }  // namespace Tomos

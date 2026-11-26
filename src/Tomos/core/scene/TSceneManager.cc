@@ -23,6 +23,9 @@ namespace Tomos
         if ( gpu != nullptr ) gpu->waitIdle();
         m_scene->clearLevel();
         m_scene->resources().clear( gpu );
+        TAudioDevice& audio = TApplication::get().audio();
+        audio.trimClips();
+        audio.setWarnOnDecode( false );
         m_scene         = m_switchToScene();
         m_switchToScene = nullptr;
         TSceneLayer::startScene( *m_scene );

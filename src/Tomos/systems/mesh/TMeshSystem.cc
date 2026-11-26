@@ -209,7 +209,7 @@ namespace Tomos
         }
     }
 
-    void TMeshSystem::clearOverrideMaterials() const
+    void TMeshSystem::clearOverrideMaterials()
     {
         if ( m_gpu != nullptr )
         {
@@ -221,7 +221,7 @@ namespace Tomos
         m_overrideMaterials.clear();
     }
 
-    void TMeshSystem::syncOverrideCache() const
+    void TMeshSystem::syncOverrideCache()
     {
         const TResourceGeneration bagGen   = ( m_scene != nullptr ) ? m_scene->resources().generation() : m_overrideBagGen;
         const TResourceGeneration assetGen = ( m_assets != nullptr ) ? m_assets->generation() : m_overrideAssetGen;
@@ -252,7 +252,7 @@ namespace Tomos
         m_overrideAssetGen = assetGen;
     }
 
-    const TVkMaterial* TMeshSystem::materialFor( const TMeshComponent& p_mc ) const
+    const TVkMaterial* TMeshSystem::materialFor( const TMeshComponent& p_mc )
     {
         if ( p_mc.m_material == nullptr ) return nullptr;
         if ( p_mc.m_baseOverrideImage == nullptr && p_mc.m_emissionOverrideImage == nullptr ) return p_mc.m_material;
@@ -271,18 +271,12 @@ namespace Tomos
         return raw;
     }
 
-    void TMeshSystem::populate( TFrameState& p_state ) const
+    void TMeshSystem::populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ )
     {
         TOMOS_HEAP_PROBE( "mesh.populate" );
 
         // Once per frame - not per mesh. Drops clones whose base/override pointers died.
         syncOverrideCache();
-
-        p_state.m_drawCalls.clear();
-        p_state.m_instances.clear();
-        p_state.m_bones.clear();
-        p_state.m_meshesTotal  = 0;
-        p_state.m_meshesCulled = 0;
 
         glm::vec4 planes[ 6 ];
         extractFrustumPlanes( p_state.m_viewProj, planes );
@@ -297,7 +291,7 @@ namespace Tomos
 
         for ( const auto& [ mc, node ] : m_meshes )
         {
-            if ( pending.size() >= g_kMaxInstances )
+            if ( p_state.m_instances.size() + pending.size() >= g_kMaxInstances )
             {
                 truncatedInstances = true;
                 break;
@@ -338,6 +332,11 @@ namespace Tomos
             {
                 ++p_state.m_meshesCulled;
                 if ( !mc->m_castShadow || !meshWithinShadowReach( bounds, *node, cameraPos, p_state.m_far ) ) continue;
+            }
+            else if ( m_scene != nullptr )
+            {
+                if ( mc->m_baseOverrideImage != nullptr ) m_scene->resources().markTextureUsed( mc->m_baseOverrideImage );
+                if ( mc->m_emissionOverrideImage != nullptr ) m_scene->resources().markTextureUsed( mc->m_emissionOverrideImage );
             }
 
             TPendingDraw item{};

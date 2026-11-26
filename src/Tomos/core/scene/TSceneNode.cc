@@ -4,9 +4,6 @@
 #include <ranges>
 #include <utility>
 
-#include "Tomos/util/memory/TArenaAllocator.hh"
-#include "Tomos/util/memory/TFrameAllocator.hh"
-
 namespace Tomos
 {
     namespace
@@ -60,8 +57,8 @@ namespace Tomos
 
         p_child->m_parent = this;
         p_child->m_transform.setDirty();  // global depends on the new parent
-        if ( m_ecs != nullptr ) p_child->attachComponents( *m_ecs );
         m_children.push_back( p_child );
+        if ( m_ecs != nullptr ) p_child->attachComponents( *m_ecs );
         if ( m_store != nullptr ) m_store->bumpTopology();
     }
 
@@ -122,43 +119,30 @@ namespace Tomos
 
     namespace
     {
-        // Iterative DFS; frame-arena stack when available, else heap.
-        template<typename Pred>
-        TSceneNode* findIf( TSceneNode* p_root, Pred&& p_pred )
+        template<std::predicate<const TSceneNode&> Pred>
+        TSceneNode* findIf( TSceneNode& p_root, Pred&& p_pred )
         {
-            auto search = [ & ]( auto& stack ) -> TSceneNode*
-            {
-                stack.push_back( p_root );
-                while ( !stack.empty() )
-                {
-                    TSceneNode* node = stack.back();
-                    stack.pop_back();
-                    if ( p_pred( *node ) ) return node;
-                    for ( TSceneNode* child : node->getChildren() ) stack.push_back( child );
-                }
-                return nullptr;
-            };
-
-            if ( TFrameAllocator* fa = TFrameAllocator::current() )
-            {
-                TArenaVector<TSceneNode*> stack( TArenaAllocator<TSceneNode*>( fa->arena() ) );
-                return search( stack );
-            }
-            std::vector<TSceneNode*> stack;
-            return search( stack );
+            TSceneNode* found = nullptr;
+            p_root.visitSubtree(
+                    [ & ]( TSceneNode& p_node )
+                    {
+                        if ( found == nullptr && p_pred( p_node ) ) found = &p_node;
+                        return found == nullptr;
+                    } );
+            return found;
         }
     }  // namespace
 
     TSceneNode* TSceneNode::findById( uint64_t p_id )
     {
-        return findIf( this, [ p_id ]( const TSceneNode& p_n ) { return p_n.m_id == p_id; } );
+        return findIf( *this, [ p_id ]( const TSceneNode& p_n ) { return p_n.m_id == p_id; } );
     }
 
     const TSceneNode* TSceneNode::findById( uint64_t p_id ) const { return const_cast<TSceneNode*>( this )->findById( p_id ); }
 
     TSceneNode* TSceneNode::findByName( std::string_view p_name )
     {
-        return findIf( this, [ p_name ]( const TSceneNode& p_n ) { return p_n.m_name == p_name; } );
+        return findIf( *this, [ p_name ]( const TSceneNode& p_n ) { return p_n.m_name == p_name; } );
     }
 
     const TSceneNode* TSceneNode::findByName( std::string_view p_name ) const { return const_cast<TSceneNode*>( this )->findByName( p_name ); }
@@ -168,12 +152,13 @@ namespace Tomos
         if ( !p_component ) return;
         if ( m_store == nullptr ) throw std::runtime_error( "addComponent requires a level store (use TScene::createNode)" );
         TComponent* raw = m_store->adoptComponent( std::move( p_component ) );
-        if ( m_ecs != nullptr ) m_ecs->registerComponent( *this, *raw );
         m_components.push_back( raw );
+        if ( m_ecs != nullptr ) m_ecs->registerComponent( *this, *raw );
     }
 
     void TSceneNode::attachComponents( TECS& p_ecs )
     {
+        p_ecs.beginAttach();
         std::vector<TSceneNode*> stack = { this };
         while ( !stack.empty() )
         {
@@ -183,6 +168,7 @@ namespace Tomos
             for ( TComponent* c : node->m_components ) p_ecs.registerComponent( *node, *c );
             for ( TSceneNode* child : node->m_children ) stack.push_back( child );
         }
+        p_ecs.endAttach();
     }
 
     void TSceneNode::detachComponents()

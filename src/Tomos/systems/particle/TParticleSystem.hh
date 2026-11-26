@@ -10,18 +10,14 @@
 
 namespace Tomos
 {
-    class TAnimatedTextureSystem;
     class TScene;
     class TSceneNode;
     class TVkGpu;
     class TVkImage;
-    struct TFrameState;
 
     // Texture slots stable for in-flight GPU particles; overflow -> default slot + warn.
     class TParticleSystem : public TTypedSystem<TParticleEmitterComponent>
     {
-        friend class TAnimatedTextureSystem;
-
     public:
         TParticleSystem();
 
@@ -34,7 +30,7 @@ namespace Tomos
         void componentCreated( TSceneNode& p_node, TComponent& p_component ) override;
         void componentDestroyed( TSceneNode& p_node, TComponent& p_component ) override;
 
-        void populate( TFrameState& p_state, float p_dt );
+        void populate( TFrameState& p_state, const TPopulateCtx& p_ctx ) override;
 
         [[nodiscard]] size_t emitterCount() const { return m_emitters.size(); }
 

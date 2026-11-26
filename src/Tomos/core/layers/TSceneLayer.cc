@@ -1,7 +1,10 @@
 #include "Tomos/core/layers/TSceneLayer.hh"
 
+#include <memory>
+
 #include "Tomos/core/app/TApplication.hh"
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
+#include "Tomos/systems/TSystemOrder.hh"
 #include "Tomos/systems/animation/TAnimationSystem.hh"
 #include "Tomos/systems/asset/TAssetSystem.hh"
 #include "Tomos/systems/audio/TAudioSystem.hh"
@@ -15,42 +18,47 @@
 #include "Tomos/systems/sprite/TSpriteSystem.hh"
 #include "Tomos/systems/spriterig/TSpriteRigSystem.hh"
 #include "Tomos/systems/texture/TAnimatedTextureSystem.hh"
-#include "Tomos/util/profile/TProfile.hh"
 
 namespace Tomos
 {
+    namespace
+    {
+        template<typename T>
+        void ensure( TECS& p_ecs, int32_t p_order )
+        {
+            if ( p_ecs.maybeGetSystem<T>() == nullptr ) p_ecs.addSystem( std::make_unique<T>(), p_order );
+        }
+    }  // namespace
+
     TSceneLayer::TSceneLayer( std::string p_name ) : TLayer( std::move( p_name ) ) {}
 
     TScene& TSceneLayer::scene() { return TApplication::get().sceneManager().scene(); }
 
     void TSceneLayer::registerDefaultSystems( TScene& p_scene )
     {
-        auto& ecs = p_scene.ecs();
-        if ( ecs.maybeGetSystem<TScriptSystem>() == nullptr ) ecs.addSystem( std::make_unique<TScriptSystem>() );
-        // Physics after scripts so gameplay can apply forces in the same frame.
-        if ( ecs.maybeGetSystem<TPhysicsSystem>() == nullptr ) ecs.addSystem( std::make_unique<TPhysicsSystem>() );
-        if ( ecs.maybeGetSystem<TAnimationSystem>() == nullptr ) ecs.addSystem( std::make_unique<TAnimationSystem>() );
-        if ( ecs.maybeGetSystem<TAnimatedTextureSystem>() == nullptr ) ecs.addSystem( std::make_unique<TAnimatedTextureSystem>() );
-        if ( ecs.maybeGetSystem<TCameraSystem>() == nullptr ) ecs.addSystem( std::make_unique<TCameraSystem>() );
-        if ( ecs.maybeGetSystem<TMeshSystem>() == nullptr ) ecs.addSystem( std::make_unique<TMeshSystem>() );
-        if ( ecs.maybeGetSystem<TLightSystem>() == nullptr ) ecs.addSystem( std::make_unique<TLightSystem>() );
-        if ( ecs.maybeGetSystem<TColorGradeSystem>() == nullptr ) ecs.addSystem( std::make_unique<TColorGradeSystem>() );
-        if ( ecs.maybeGetSystem<TSpriteSystem>() == nullptr ) ecs.addSystem( std::make_unique<TSpriteSystem>() );
-        if ( ecs.maybeGetSystem<TSpriteRigSystem>() == nullptr ) ecs.addSystem( std::make_unique<TSpriteRigSystem>() );
-        if ( ecs.maybeGetSystem<TParticleSystem>() == nullptr ) ecs.addSystem( std::make_unique<TParticleSystem>() );
-        if ( ecs.maybeGetSystem<TAudioSystem>() == nullptr ) ecs.addSystem( std::make_unique<TAudioSystem>() );
-
-        const TSystemContext ctx{ .m_scene  = &p_scene,
-                                  .m_gpu    = TApplication::get().gpu(),
-                                  .m_assets = &TApplication::get().assetSystem(),
-                                  .m_time   = &TApplication::get().time(),
-                                  .m_ecs    = &ecs };
-        for ( const auto& system : ecs.systems() ) system->bind( ctx );
+        TECS& ecs = p_scene.ecs();
+        ensure<TScriptSystem>( ecs, TSystemOrder::g_script );
+        ensure<TPhysicsSystem>( ecs, TSystemOrder::g_physics );
+        ensure<TAnimationSystem>( ecs, TSystemOrder::g_animation );
+        ensure<TAnimatedTextureSystem>( ecs, TSystemOrder::g_animatedTexture );
+        ensure<TCameraSystem>( ecs, TSystemOrder::g_camera );
+        ensure<TMeshSystem>( ecs, TSystemOrder::g_mesh );
+        ensure<TLightSystem>( ecs, TSystemOrder::g_light );
+        ensure<TColorGradeSystem>( ecs, TSystemOrder::g_colorGrade );
+        ensure<TSpriteSystem>( ecs, TSystemOrder::g_sprite );
+        ensure<TSpriteRigSystem>( ecs, TSystemOrder::g_spriteRig );
+        ensure<TParticleSystem>( ecs, TSystemOrder::g_particle );
+        ensure<TAudioSystem>( ecs, TSystemOrder::g_audio );
     }
 
     void TSceneLayer::startScene( TScene& p_scene )
     {
+        TApplication& app = TApplication::get();
+        TECS&         ecs = p_scene.ecs();
+
+        p_scene.registerSystemsOnce();
         registerDefaultSystems( p_scene );
+        ecs.bind( { .m_scene = &p_scene, .m_gpu = app.gpu(), .m_assets = &app.assetSystem(), .m_time = &app.time(), .m_ecs = &ecs, .m_audio = &app.audio() } );
         p_scene.activate();
         p_scene.notifySystemsReady();
     }
@@ -64,33 +72,15 @@ namespace Tomos
 
     void TSceneLayer::onUpdate( float p_dt )
     {
-        auto& sc  = scene();
-        auto& ecs = sc.ecs();
-
+        auto&      sc         = scene();
+        auto&      ecs        = sc.ecs();
         const bool simulating = TApplication::get().sceneManager().isSimulationPlaying();
 
         // earlyUpdate -> update -> computeTransforms -> lateUpdate; populate runs in onRender.
-        // Paused: only animation, animated textures, camera, bones and the sprite grid tick
-        // so the editor viewport stays live. Scripts, physics and audio are sim-only.
-        if ( simulating )
-        {
-            ecs.earlyUpdate( p_dt );
-            ecs.update( p_dt );
-        }
-        else
-        {
-            if ( auto* anim = ecs.maybeGetSystem<TAnimationSystem>() ) anim->update( p_dt );
-            if ( auto* animTex = ecs.maybeGetSystem<TAnimatedTextureSystem>() ) animTex->update( p_dt );
-        }
+        ecs.earlyUpdate( p_dt, simulating );
+        ecs.update( p_dt, simulating );
         sc.computeTransforms();
-        if ( simulating )
-            ecs.lateUpdate( p_dt );
-        else
-        {
-            if ( auto* cam = ecs.maybeGetSystem<TCameraSystem>() ) cam->lateUpdate( p_dt );
-            if ( auto* mesh = ecs.maybeGetSystem<TMeshSystem>() ) mesh->lateUpdate( p_dt );
-            if ( auto* sprites = ecs.maybeGetSystem<TSpriteSystem>() ) sprites->lateUpdate( p_dt );
-        }
+        ecs.lateUpdate( p_dt, simulating );
 
         m_lastDt = p_dt;
     }
@@ -100,42 +90,23 @@ namespace Tomos
         TVkGpu* gpu = TApplication::get().gpu();
         if ( gpu == nullptr ) return;
 
-        auto& sc  = scene();
-        auto& ecs = sc.ecs();
+        auto& sc = scene();
 
         // Pick up TRS edits from overlays that ran after onUpdate.
         sc.computeTransforms();
 
-        auto&       state      = gpu->frameState();
-        const float aspect     = gpu->renderAspectRatio();
-        const bool  simulating = TApplication::get().sceneManager().isSimulationPlaying();
-        state.m_time           = TApplication::get().time().elapsed();
-        state.m_dt             = TApplication::get().time().realDt();
-        {
-            TOMOS_PROFILE_SCOPE( "Populate.Camera" );
-            ecs.getSystem<TCameraSystem>().populate( state, aspect );
-        }
-        {
-            TOMOS_PROFILE_SCOPE( "Populate.Mesh" );
-            ecs.getSystem<TMeshSystem>().populate( state );
-        }
-        {
-            TOMOS_PROFILE_SCOPE( "Populate.Light" );
-            ecs.getSystem<TLightSystem>().populate( state );
-            ecs.getSystem<TColorGradeSystem>().populate( state );
-        }
-        {
-            TOMOS_PROFILE_SCOPE( "Populate.Sprite" );
-            ecs.getSystem<TSpriteSystem>().populate( state );
-            ecs.getSystem<TSpriteRigSystem>().populate( state );  // appends after the sprite system
-        }
-        {
-            TOMOS_PROFILE_SCOPE( "Populate.Particle" );
-            ecs.getSystem<TParticleSystem>().populate( state, simulating ? m_lastDt : 0.0f );
-        }
+        auto&      state      = gpu->frameState();
+        const bool simulating = TApplication::get().sceneManager().isSimulationPlaying();
+        state.m_time          = TApplication::get().time().elapsed();
+        state.m_dt            = TApplication::get().time().realDt();
+        state.beginPopulate();
+        sc.ecs().populate( state, { .m_aspect = gpu->renderAspectRatio(), .m_simDt = simulating ? m_lastDt : 0.0f } );
 
         gpu->render();
     }
 
-    void TSceneLayer::onEvent( TEvent& /*p_event*/ ) {}
+    void TSceneLayer::onEvent( TEvent& p_event )
+    {
+        if ( TApplication::get().sceneManager().isSimulationPlaying() ) scene().ecs().dispatchEvent( p_event );
+    }
 }  // namespace Tomos

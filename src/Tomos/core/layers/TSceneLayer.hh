@@ -26,7 +26,6 @@ namespace Tomos
         }
 
         static void registerDefaultSystems( TScene& p_scene );
-        // Register default systems, activate, then run onSystemsReady (once per scene).
         static void startScene( TScene& p_scene );
 
     private:

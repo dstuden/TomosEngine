@@ -30,7 +30,10 @@ namespace Tomos
         void deactivate();
         void computeTransforms();
 
+        void registerSystemsOnce();
         void notifySystemsReady();  // calls onSystemsReady() once
+
+        virtual void registerSystems( TECS& /*p_ecs*/ ) {}
 
         // After default systems are registered and activate() ran; spawn scene content here.
         virtual void onSystemsReady() {}
@@ -51,7 +54,8 @@ namespace Tomos
         TECS              m_ecsInstance;
         TSceneResourceBag m_resources;
         TLevelStore       m_levelStore;
-        bool              m_active       = false;
-        bool              m_systemsReady = false;
+        bool              m_active            = false;
+        bool              m_systemsRegistered = false;
+        bool              m_systemsReady      = false;
     };
 }  // namespace Tomos

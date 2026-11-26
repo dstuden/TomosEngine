@@ -26,14 +26,10 @@ namespace Tomos
 
     void TLightSystem::componentDestroyed( TSceneNode& p_node, TComponent& p_component ) { m_lights.erase( &dynamic_cast<TLightComponent&>( p_component ) ); }
 
-    void TLightSystem::populate( TFrameState& p_state ) const
+    void TLightSystem::populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ )
     {
-        p_state.m_lights.clear();
-        p_state.m_ambient = glm::vec3( 0.0f );
-
-        uint32_t nextShadowSlot   = 0;
-        bool     truncatedLights  = false;
-        bool     truncatedShadows = false;
+        bool truncatedLights  = false;
+        bool truncatedShadows = false;
 
         // Stable order so light/shadow slot caps do not shuffle across runs.
         using TLightEntry = std::pair<TLightComponent*, TSceneNode*>;
@@ -103,10 +99,10 @@ namespace Tomos
                 else if ( lc->m_type == TLightType::Directional )
                     slotsNeeded = g_kDirShadowCascades;
 
-                if ( nextShadowSlot + slotsNeeded <= g_kMaxShadowMaps )
+                if ( p_state.m_shadowSlotsUsed + slotsNeeded <= g_kMaxShadowMaps )
                 {
-                    data.m_shadowMap = static_cast<int32_t>( nextShadowSlot );
-                    nextShadowSlot += slotsNeeded;
+                    data.m_shadowMap = static_cast<int32_t>( p_state.m_shadowSlotsUsed );
+                    p_state.m_shadowSlotsUsed += slotsNeeded;
 
                     if ( lc->m_type == TLightType::Directional )
                     {

@@ -23,6 +23,8 @@ namespace Tomos
 
         void update( float p_dt ) override;
 
+        [[nodiscard]] TSystemPhaseMask pausedPhases() const override { return phaseMask( TSystemPhase::Update ); }
+
         // Nested pose type used by .cc sampling helpers (anonymous namespace).
         struct TJointPose
         {

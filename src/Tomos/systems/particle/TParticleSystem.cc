@@ -10,6 +10,8 @@
 #include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/util/logger/TLogger.hh"
+#include "Tomos/util/memory/TArenaAllocator.hh"
+#include "Tomos/util/memory/TFrameAllocator.hh"
 
 namespace Tomos
 {
@@ -73,7 +75,7 @@ namespace Tomos
 
     size_t TParticleSystem::computeTextureFingerprint() const
     {
-        std::vector<const TVkImage*> textures;
+        TArenaVector<const TVkImage*> textures{ TArenaAllocator<const TVkImage*>( TFrameAllocator::get().arena() ) };
         textures.reserve( m_emitters.size() );
         for ( const auto& [ emitter, node ] : m_emitters )
         {
@@ -155,10 +157,10 @@ namespace Tomos
         return idx;
     }
 
-    void TParticleSystem::populate( TFrameState& p_state, float p_dt )
+    void TParticleSystem::populate( TFrameState& p_state, const TPopulateCtx& p_ctx )
     {
-        p_state.m_emitters.clear();
-        p_state.m_particleDt = p_dt;
+        const float dt       = p_ctx.m_simDt;
+        p_state.m_particleDt = dt;
         m_overflowWarned     = false;
 
         syncBagGeneration();
@@ -170,6 +172,8 @@ namespace Tomos
             m_lastTextureFingerprint = fingerprint;
         }
         p_state.m_particleTextures = m_textures;
+        if ( m_scene != nullptr )
+            for ( const TVkImage* tex : m_textures ) m_scene->resources().markTextureUsed( tex );
 
         if ( m_emitters.empty() ) return;
 
@@ -182,7 +186,7 @@ namespace Tomos
                 break;
             }
 
-            const uint32_t spawn = emitter->takeSpawnCount( p_dt );
+            const uint32_t spawn = emitter->takeSpawnCount( dt );
             if ( spawn == 0 ) continue;
 
             TEmitterData data{};
