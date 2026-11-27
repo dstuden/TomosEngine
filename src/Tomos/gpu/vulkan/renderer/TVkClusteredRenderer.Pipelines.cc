@@ -1,5 +1,6 @@
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
 
+#include <cassert>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -36,7 +37,39 @@ namespace Tomos
     void TVkClusteredRenderer::createPipelines()
     {
         createPipelineLayouts();
+        addTechniqueDesc( { .m_name = "forward", .m_vertSpv = "forward.vert.spv", .m_fragSpv = "forward.frag.spv", .m_skinnedVertSpv = "skinned.vert.spv" } );
         createGraphicsPipelines();
+    }
+
+    TMeshTechniqueId TVkClusteredRenderer::addTechniqueDesc( const TMeshTechniqueDesc& p_desc )
+    {
+        const TMeshTechniqueId id{ static_cast<uint32_t>( m_techniqueDescs.size() ) };
+        m_techniqueDescs.push_back( p_desc );
+        m_techniqueByName.emplace( p_desc.m_name, id );
+        return id;
+    }
+
+    TMeshTechniqueCreateCtx TVkClusteredRenderer::techniqueCtx() const
+    {
+        return { .m_device = m_gpu.device(), .m_layout = m_forwardPipeLayout, .m_samples = m_msaaSamples };
+    }
+
+    TMeshTechniqueId TVkClusteredRenderer::registerMeshTechnique( const TMeshTechniqueDesc& p_desc )
+    {
+        if ( const auto existing = findMeshTechnique( p_desc.m_name ) ) return *existing;
+        assert( !m_gpu.frameOpen() && "registerMeshTechnique must run outside an open frame" );
+
+        TMeshTechniquePipelines pipelines;
+        createMeshTechniquePipelines( techniqueCtx(), p_desc, pipelines );
+        m_meshTechniques.push_back( pipelines );
+        return addTechniqueDesc( p_desc );
+    }
+
+    std::optional<TMeshTechniqueId> TVkClusteredRenderer::findMeshTechnique( std::string_view p_name ) const
+    {
+        const auto it = m_techniqueByName.find( p_name );
+        if ( it == m_techniqueByName.end() ) return std::nullopt;
+        return it->second;
     }
 
     void TVkClusteredRenderer::createPipelineLayouts()
@@ -44,7 +77,6 @@ namespace Tomos
         const VkDevice device = m_gpu.device();
 
         {
-            // Set 2: bindless texture table, for techniques that index textures from data (Ground).
             const VkDescriptorSetLayout setLayouts[] = { m_sceneLayout, m_gpu.layouts().m_material, m_textureTable.layout() };
             VkPipelineLayoutCreateInfo  li{};
             li.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -158,34 +190,14 @@ namespace Tomos
             vkDestroyShaderModule( device, compMod, nullptr );
         }
 
-        VkPipelineInputAssemblyStateCreateInfo inputAsm{};
-        inputAsm.sType    = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        inputAsm.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-        VkPipelineViewportStateCreateInfo viewportState{};
-        viewportState.sType         = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-        viewportState.viewportCount = 1;
-        viewportState.scissorCount  = 1;
-
-        VkPipelineMultisampleStateCreateInfo multisample{};
-        multisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        multisample.rasterizationSamples = m_msaaSamples;
-
-        VkPipelineMultisampleStateCreateInfo shadowMultisample{};
-        shadowMultisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        shadowMultisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        const VkUtil::TPipelineFixedState fixed       = VkUtil::pipelineFixedState( m_msaaSamples );
+        const VkUtil::TPipelineFixedState shadowFixed = VkUtil::pipelineFixedState( VK_SAMPLE_COUNT_1_BIT );
 
         VkPipelineDepthStencilStateCreateInfo depthStencil{};
         depthStencil.sType            = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
         depthStencil.depthTestEnable  = VK_TRUE;
         depthStencil.depthWriteEnable = VK_TRUE;
         depthStencil.depthCompareOp   = VK_COMPARE_OP_LESS;
-
-        const VkDynamicState             dynStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE };
-        VkPipelineDynamicStateCreateInfo dynamicState{};
-        dynamicState.sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-        dynamicState.dynamicStateCount = 3;
-        dynamicState.pDynamicStates    = dynStates;
 
         // Shared by every shadow-map pipeline (mesh, skinned, sprite): depth-only, two-sided, biased.
         VkPipelineRasterizationStateCreateInfo shadowRaster{};
@@ -200,32 +212,16 @@ namespace Tomos
 
         VkPipelineRenderingCreateInfo shadowRenderingInfo{};
         shadowRenderingInfo.sType                 = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-        shadowRenderingInfo.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+        shadowRenderingInfo.depthAttachmentFormat = g_kDepthFormat;
 
-        TMeshTechniqueCreateCtx techCtx{};
-        techCtx.m_device        = device;
-        techCtx.m_layout        = m_forwardPipeLayout;
-        techCtx.m_inputAsm      = &inputAsm;
-        techCtx.m_viewportState = &viewportState;
-        techCtx.m_multisample   = &multisample;
-        techCtx.m_dynamicState  = &dynamicState;
+        VkPipelineRenderingCreateInfo forwardRenderingInfo{};
+        forwardRenderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        forwardRenderingInfo.colorAttachmentCount    = 1;
+        forwardRenderingInfo.pColorAttachmentFormats = &g_kHdrFormat;
+        forwardRenderingInfo.depthAttachmentFormat   = g_kDepthFormat;
 
-        auto addTechnique = [ & ]( TMeshTechniqueId p_id, const std::string& p_name, bool p_opaque, bool p_blend, bool p_skinned )
-        {
-            const std::string        vert        = VkUtil::resolveShaderPath( ( p_name + ".vert.spv" ).c_str() );
-            const std::string        frag        = VkUtil::resolveShaderPath( ( p_name + ".frag.spv" ).c_str() );
-            const std::string        skinnedVert = VkUtil::resolveShaderPath( "skinned.vert.spv" );
-            TMeshTechniqueCreateDesc desc{};
-            desc.m_staticVertSpv  = vert.c_str();
-            desc.m_skinnedVertSpv = p_skinned ? skinnedVert.c_str() : nullptr;
-            desc.m_fragSpv        = frag.c_str();
-            desc.m_label          = p_name.c_str();
-            desc.m_createOpaque   = p_opaque;
-            desc.m_createBlend    = p_blend;
-            createMeshTechniquePipelines( techCtx, desc, m_meshTechniques[ static_cast<size_t>( p_id ) ] );
-        };
-        addTechnique( TMeshTechniqueId::Forward, "forward", true, true, true );
-        addTechnique( TMeshTechniqueId::Ground, "ground", true, false, false );
+        m_meshTechniques.resize( m_techniqueDescs.size() );
+        for ( size_t i = 0; i < m_techniqueDescs.size(); ++i ) createMeshTechniquePipelines( techniqueCtx(), m_techniqueDescs[ i ], m_meshTechniques[ i ] );
 
         {
             const VkShaderModule vertMod = VkUtil::loadSpv( device, VkUtil::resolveShaderPath( "sprite.vert.spv" ).c_str() );
@@ -246,7 +242,7 @@ namespace Tomos
             stages[ 1 ].module = fragMod;
             stages[ 1 ].pName  = "main";
 
-            VkPipelineMultisampleStateCreateInfo cutoutMultisample = multisample;
+            VkPipelineMultisampleStateCreateInfo cutoutMultisample = fixed.m_multisample;
             cutoutMultisample.alphaToCoverageEnable                = msaaEnabled() ? VK_TRUE : VK_FALSE;
 
             VkPipelineVertexInputStateCreateInfo vertexInput{};
@@ -283,26 +279,17 @@ namespace Tomos
             blend.attachmentCount = 1;
             blend.pAttachments    = &opaqueAtt;
 
-            const VkFormat                hdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-            VkPipelineRenderingCreateInfo renderingInfo{};
-            renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-            renderingInfo.colorAttachmentCount    = 1;
-            renderingInfo.pColorAttachmentFormats = &hdrFormat;
-            renderingInfo.depthAttachmentFormat   = VK_FORMAT_D32_SFLOAT;
-
             VkGraphicsPipelineCreateInfo pi{};
-            pi.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-            pi.pNext               = &renderingInfo;
-            pi.stageCount          = 2;
-            pi.pStages             = stages;
+            pi.sType      = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            pi.pNext      = &forwardRenderingInfo;
+            pi.stageCount = 2;
+            pi.pStages    = stages;
+            fixed.applyTo( pi );
             pi.pVertexInputState   = &vertexInput;
-            pi.pInputAssemblyState = &inputAsm;
-            pi.pViewportState      = &viewportState;
             pi.pRasterizationState = &raster;
             pi.pMultisampleState   = &cutoutMultisample;
             pi.pDepthStencilState  = &spriteDepth;
             pi.pColorBlendState    = &blend;
-            pi.pDynamicState       = &dynamicState;
             pi.layout              = m_spritePipeLayout;
 
             spriteDepth.depthWriteEnable    = VK_TRUE;
@@ -313,7 +300,7 @@ namespace Tomos
 
             spriteDepth.depthWriteEnable    = VK_FALSE;
             blend.pAttachments              = &blendAtt;
-            pi.pMultisampleState            = &multisample;
+            pi.pMultisampleState            = &fixed.m_multisample;
             stages[ 1 ].pSpecializationInfo = nullptr;  // kAlphaToCoverage defaults to 0
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_spriteBlendPipeline ) != VK_SUCCESS )
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to create sprite blend pipeline" );
@@ -367,26 +354,16 @@ namespace Tomos
             blend.attachmentCount = 1;
             blend.pAttachments    = &blendAtt;
 
-            const VkFormat                hdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-            VkPipelineRenderingCreateInfo renderingInfo{};
-            renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-            renderingInfo.colorAttachmentCount    = 1;
-            renderingInfo.pColorAttachmentFormats = &hdrFormat;
-            renderingInfo.depthAttachmentFormat   = VK_FORMAT_D32_SFLOAT;
-
             VkGraphicsPipelineCreateInfo pi{};
-            pi.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-            pi.pNext               = &renderingInfo;
-            pi.stageCount          = 2;
-            pi.pStages             = stages;
+            pi.sType      = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            pi.pNext      = &forwardRenderingInfo;
+            pi.stageCount = 2;
+            pi.pStages    = stages;
+            fixed.applyTo( pi );
             pi.pVertexInputState   = &vertexInput;
-            pi.pInputAssemblyState = &inputAsm;
-            pi.pViewportState      = &viewportState;
             pi.pRasterizationState = &raster;
-            pi.pMultisampleState   = &multisample;
             pi.pDepthStencilState  = &particleDepth;
             pi.pColorBlendState    = &blend;
-            pi.pDynamicState       = &dynamicState;
             pi.layout              = m_particleDrawPipeLayout;
 
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_particlePipeline ) != VK_SUCCESS )
@@ -420,13 +397,10 @@ namespace Tomos
             pi.pNext               = &shadowRenderingInfo;
             pi.stageCount          = 1;
             pi.pStages             = &stage;
+            shadowFixed.applyTo( pi );
             pi.pVertexInputState   = &vertexInput;
-            pi.pInputAssemblyState = &inputAsm;
-            pi.pViewportState      = &viewportState;
             pi.pRasterizationState = &shadowRaster;
-            pi.pMultisampleState   = &shadowMultisample;
             pi.pDepthStencilState  = &depthStencil;
-            pi.pDynamicState       = &dynamicState;
             pi.layout              = m_shadowPipeLayout;
 
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_shadowPipeline ) != VK_SUCCESS )
@@ -467,13 +441,10 @@ namespace Tomos
             pi.pNext               = &shadowRenderingInfo;
             pi.stageCount          = 1;
             pi.pStages             = &stage;
+            shadowFixed.applyTo( pi );
             pi.pVertexInputState   = &vertexInput;
-            pi.pInputAssemblyState = &inputAsm;
-            pi.pViewportState      = &viewportState;
             pi.pRasterizationState = &shadowRaster;
-            pi.pMultisampleState   = &shadowMultisample;
             pi.pDepthStencilState  = &depthStencil;
-            pi.pDynamicState       = &dynamicState;
             pi.layout              = m_shadowPipeLayout;
 
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_skinnedShadowPipeline ) != VK_SUCCESS )
@@ -505,13 +476,10 @@ namespace Tomos
             pi.pNext               = &shadowRenderingInfo;
             pi.stageCount          = 2;
             pi.pStages             = stages;
+            shadowFixed.applyTo( pi );
             pi.pVertexInputState   = &vertexInput;
-            pi.pInputAssemblyState = &inputAsm;
-            pi.pViewportState      = &viewportState;
             pi.pRasterizationState = &shadowRaster;
-            pi.pMultisampleState   = &shadowMultisample;
             pi.pDepthStencilState  = &depthStencil;
-            pi.pDynamicState       = &dynamicState;
             pi.layout              = m_shadowSpritePipeLayout;
 
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &m_shadowSpritePipeline ) != VK_SUCCESS )
@@ -520,6 +488,8 @@ namespace Tomos
             vkDestroyShaderModule( device, vertMod, nullptr );
             vkDestroyShaderModule( device, fragMod, nullptr );
         }
+
+        notifyRenderHooks( true );
     }
 
 }  // namespace Tomos

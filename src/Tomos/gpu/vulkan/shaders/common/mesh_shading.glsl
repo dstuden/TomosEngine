@@ -1,4 +1,3 @@
-// Shared clustered forward shading for mesh techniques (forward.frag, ground.frag).
 // Declares material bindings, inputs 0-3 and outColor; the includer adds location 4.
 
 #include "common/lighting.glsl"

@@ -1,6 +1,9 @@
 #include "Tomos/gpu/vulkan/TMeshTechnique.hh"
 
+#include <format>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include "Tomos/gpu/vulkan/TVkUtil.hh"
 
@@ -20,13 +23,13 @@ namespace Tomos
             p_att.colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         }
 
-        void createVariant( const TMeshTechniqueCreateCtx& p_ctx, const char* p_vertPath, const char* p_fragPath, bool p_skinned, bool p_blend,
-                            bool p_depthWrite, const char* p_label, VkPipeline& p_out )
+        void createVariant( const TMeshTechniqueCreateCtx& p_ctx, const std::string& p_vertPath, const std::string& p_fragPath, bool p_skinned, bool p_blend,
+                            bool p_depthWrite, std::string_view p_label, VkPipeline& p_out )
         {
             const VkDevice device = p_ctx.m_device;
 
-            const VkShaderModule vertMod = VkUtil::loadSpv( device, p_vertPath );
-            const VkShaderModule fragMod = VkUtil::loadSpv( device, p_fragPath );
+            VkShaderModule vertMod = VkUtil::loadSpv( device, p_vertPath.c_str() );
+            VkShaderModule fragMod = VkUtil::loadSpv( device, p_fragPath.c_str() );
 
             VkPipelineShaderStageCreateInfo stages[ 2 ]{};
             stages[ 0 ].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -78,6 +81,8 @@ namespace Tomos
                 vertexInput.pVertexAttributeDescriptions    = staticAttrs;
             }
 
+            const VkUtil::TPipelineFixedState fixed = VkUtil::pipelineFixedState( p_ctx.m_samples );
+
             VkPipelineRasterizationStateCreateInfo raster{};
             raster.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
             raster.polygonMode = VK_POLYGON_MODE_FILL;
@@ -101,12 +106,11 @@ namespace Tomos
             blend.attachmentCount = 1;
             blend.pAttachments    = &blendAtt;
 
-            const VkFormat                hdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
             VkPipelineRenderingCreateInfo renderingInfo{};
             renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
             renderingInfo.colorAttachmentCount    = 1;
-            renderingInfo.pColorAttachmentFormats = &hdrFormat;
-            renderingInfo.depthAttachmentFormat   = VK_FORMAT_D32_SFLOAT;
+            renderingInfo.pColorAttachmentFormats = &g_kHdrFormat;
+            renderingInfo.depthAttachmentFormat   = g_kDepthFormat;
 
             VkGraphicsPipelineCreateInfo pi{};
             pi.sType               = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -114,36 +118,36 @@ namespace Tomos
             pi.stageCount          = 2;
             pi.pStages             = stages;
             pi.pVertexInputState   = &vertexInput;
-            pi.pInputAssemblyState = p_ctx.m_inputAsm;
-            pi.pViewportState      = p_ctx.m_viewportState;
             pi.pRasterizationState = &raster;
-            pi.pMultisampleState   = p_ctx.m_multisample;
             pi.pDepthStencilState  = &depthStencil;
             pi.pColorBlendState    = &blend;
-            pi.pDynamicState       = p_ctx.m_dynamicState;
             pi.layout              = p_ctx.m_layout;
+            fixed.applyTo( pi );
 
             if ( vkCreateGraphicsPipelines( device, VK_NULL_HANDLE, 1, &pi, nullptr, &p_out ) != VK_SUCCESS )
-                throw std::runtime_error( std::string( "[TMeshTechnique] Failed to create " ) + p_label + " pipeline" );
+                throw std::runtime_error( std::format( "[TMeshTechnique] Failed to create {} pipeline", p_label ) );
 
             vkDestroyShaderModule( device, vertMod, nullptr );
             vkDestroyShaderModule( device, fragMod, nullptr );
         }
     }  // namespace
 
-    void createMeshTechniquePipelines( const TMeshTechniqueCreateCtx& p_ctx, const TMeshTechniqueCreateDesc& p_desc, TMeshTechniquePipelines& p_out )
+    void createMeshTechniquePipelines( const TMeshTechniqueCreateCtx& p_ctx, const TMeshTechniqueDesc& p_desc, TMeshTechniquePipelines& p_out )
     {
-        if ( p_desc.m_createOpaque )
+        const std::string vert     = VkUtil::resolveShaderPath( p_desc.m_vertSpv );
+        const std::string frag     = VkUtil::resolveShaderPath( p_desc.m_fragSpv );
+        const bool        skinned  = !p_desc.m_skinnedVertSpv.empty();
+        const std::string skinVert = skinned ? VkUtil::resolveShaderPath( p_desc.m_skinnedVertSpv ) : std::string{};
+
+        if ( p_desc.m_opaque )
         {
-            createVariant( p_ctx, p_desc.m_staticVertSpv, p_desc.m_fragSpv, false, false, true, p_desc.m_label, p_out.m_opaque );
-            if ( p_desc.m_skinnedVertSpv != nullptr )
-                createVariant( p_ctx, p_desc.m_skinnedVertSpv, p_desc.m_fragSpv, true, false, true, p_desc.m_label, p_out.m_skinnedOpaque );
+            createVariant( p_ctx, vert, frag, false, false, true, p_desc.m_name, p_out.m_opaque );
+            if ( skinned ) createVariant( p_ctx, skinVert, frag, true, false, true, p_desc.m_name, p_out.m_skinnedOpaque );
         }
-        if ( p_desc.m_createBlend )
+        if ( p_desc.m_blend )
         {
-            createVariant( p_ctx, p_desc.m_staticVertSpv, p_desc.m_fragSpv, false, true, false, p_desc.m_label, p_out.m_blend );
-            if ( p_desc.m_skinnedVertSpv != nullptr )
-                createVariant( p_ctx, p_desc.m_skinnedVertSpv, p_desc.m_fragSpv, true, true, false, p_desc.m_label, p_out.m_skinnedBlend );
+            createVariant( p_ctx, vert, frag, false, true, false, p_desc.m_name, p_out.m_blend );
+            if ( skinned ) createVariant( p_ctx, skinVert, frag, true, true, false, p_desc.m_name, p_out.m_skinnedBlend );
         }
     }
 }  // namespace Tomos

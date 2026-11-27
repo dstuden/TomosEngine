@@ -1,6 +1,8 @@
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
 
+#include <algorithm>
 #include <array>
+#include <cassert>
 #include <stdexcept>
 #include <vector>
 
@@ -39,8 +41,9 @@ namespace Tomos
         m_gpuTimestamps.destroy( device );
 #endif
 
-        for ( auto& e : m_post.effects() ) e->destroy();
-        m_post.effects().clear();
+        m_post.clear();
+        for ( THookEntry& entry : m_hooks ) entry.m_hook->destroy();
+        m_hooks.clear();
 
         destroyGraphicsPipelines();
 
@@ -156,11 +159,66 @@ namespace Tomos
 
         m_renderExtent = p_extent;
 
+        releaseSizedTargets();
+        if ( m_gpu.deviceIdle() ) m_gpu.flushRetire();
+
         createDepth();
         createHdr();
         createSceneColor();
 
         m_post.onResize( makePostContext() );
+        notifyRenderHooks( false );
+    }
+
+    TRenderTargetInfo TVkClusteredRenderer::renderTargetInfo() const
+    {
+        return { .m_colorFormat    = g_kHdrFormat,
+                 .m_depthFormat    = g_kDepthFormat,
+                 .m_samples        = m_msaaSamples,
+                 .m_extent         = m_renderExtent,
+                 .m_forwardLayout  = m_forwardPipeLayout,
+                 .m_sceneSetLayout = m_sceneLayout };
+    }
+
+    void TVkClusteredRenderer::addHook( TRenderStage p_stage, std::unique_ptr<TRenderHook> p_hook )
+    {
+        TRenderHook& hook = *p_hook;
+        m_hooks.push_back( { p_stage, std::move( p_hook ) } );
+        hook.onTargetsChanged( renderTargetInfo(), true );
+    }
+
+    void TVkClusteredRenderer::removeRenderHook( TRenderHook& p_hook )
+    {
+        assert( !m_gpu.frameOpen() && "removeRenderHook must run outside an open frame" );
+        const auto it = std::ranges::find( m_hooks, &p_hook, []( const THookEntry& p_e ) { return p_e.m_hook.get(); } );
+        if ( it == m_hooks.end() ) return;
+        m_gpu.waitIdle();
+        it->m_hook->destroy();
+        m_hooks.erase( it );
+    }
+
+    void TVkClusteredRenderer::notifyRenderHooks( bool p_pipelinesChanged )
+    {
+        const TRenderTargetInfo info = renderTargetInfo();
+        for ( const THookEntry& entry : m_hooks ) entry.m_hook->onTargetsChanged( info, p_pipelinesChanged );
+    }
+
+    void TVkClusteredRenderer::releaseSizedTargets()
+    {
+        const auto release = [ this ]( TVkImage& p_img )
+        {
+            if ( p_img.valid() ) m_gpu.retire( std::move( p_img ) );
+        };
+        for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
+        {
+            release( m_depth[ i ] );
+            release( m_depthMsaa[ i ] );
+            release( m_hdrA[ i ] );
+            release( m_hdrB[ i ] );
+            release( m_hdrMsaa[ i ] );
+            release( m_sceneColor[ i ] );
+        }
+        m_post.releaseTargets( m_gpu );
     }
 
     void TVkClusteredRenderer::initPostStack()

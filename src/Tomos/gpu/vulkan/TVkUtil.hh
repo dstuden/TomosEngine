@@ -1,16 +1,59 @@
 #pragma once
 
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <vulkan/vulkan.h>
 
 #include "Tomos/util/path/TPath.hh"
 
+namespace Tomos
+{
+    inline constexpr VkFormat g_kHdrFormat   = VK_FORMAT_R16G16B16A16_SFLOAT;
+    inline constexpr VkFormat g_kDepthFormat = VK_FORMAT_D32_SFLOAT;
+}  // namespace Tomos
+
 namespace Tomos::VkUtil
 {
+    struct TPipelineFixedState
+    {
+        VkPipelineInputAssemblyStateCreateInfo m_inputAssembly{};
+        VkPipelineViewportStateCreateInfo      m_viewport{};
+        VkPipelineMultisampleStateCreateInfo   m_multisample{};
+        VkPipelineDynamicStateCreateInfo       m_dynamic{};
+
+        void applyTo( VkGraphicsPipelineCreateInfo& p_info ) const
+        {
+            p_info.pInputAssemblyState = &m_inputAssembly;
+            p_info.pViewportState      = &m_viewport;
+            p_info.pMultisampleState   = &m_multisample;
+            p_info.pDynamicState       = &m_dynamic;
+        }
+    };
+
+    inline TPipelineFixedState pipelineFixedState( VkSampleCountFlagBits p_samples )
+    {
+        static constexpr VkDynamicState kDynamicStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE };
+
+        TPipelineFixedState state{};
+        state.m_inputAssembly.sType              = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        state.m_inputAssembly.topology           = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        state.m_viewport.sType                   = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        state.m_viewport.viewportCount           = 1;
+        state.m_viewport.scissorCount            = 1;
+        state.m_multisample.sType                = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        state.m_multisample.rasterizationSamples = p_samples;
+        state.m_dynamic.sType                    = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+        state.m_dynamic.dynamicStateCount        = static_cast<uint32_t>( std::size( kDynamicStates ) );
+        state.m_dynamic.pDynamicStates           = kDynamicStates;
+        return state;
+    }
+
     inline uint32_t findMemoryType( VkPhysicalDevice p_physDevice, uint32_t p_typeBits, VkMemoryPropertyFlags p_props )
     {
         VkPhysicalDeviceMemoryProperties memProps{};
@@ -132,7 +175,7 @@ namespace Tomos::VkUtil
         return mod;
     }
 
-    inline std::string resolveShaderPath( const char* p_fileName )
+    inline std::string resolveShaderPath( std::string_view p_fileName )
     {
         namespace fs = std::filesystem;
 
@@ -153,6 +196,6 @@ namespace Tomos::VkUtil
         if ( std::string found = tryPath( fs::path( TOMOS_SHADER_DIR ) / p_fileName ); !found.empty() ) return found;
 #endif
 
-        throw std::runtime_error( std::string( "[VkUtil] Shader not found: " ) + p_fileName );
+        throw std::runtime_error( std::format( "[VkUtil] Shader not found: {}", p_fileName ) );
     }
 }  // namespace Tomos::VkUtil

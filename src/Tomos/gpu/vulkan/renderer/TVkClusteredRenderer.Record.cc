@@ -410,10 +410,13 @@ namespace Tomos
             drawMesh( dc, false );
         }
 
+        const TRenderHookCtx hookCtx{ .m_frameIndex = p_frameIndex, .m_state = p_state, .m_sceneSet = p_frame.m_sceneSet, .m_extent = extent };
+
         recordSprites( p_cmd, p_state, p_frame, false );
+        recordHooks( p_cmd, TRenderStage::AfterOpaque, hookCtx );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 2, 1, &textureTable, 0, nullptr );
-        bound = {};  // the sprite pass changed the bound state
+        bound = {};
 
         TOMOS_PROFILE_GPU_END( m_gpuTimestamps, p_cmd, m_tsFrameIndex, ForwardOpaque );
         TOMOS_PROFILE_GPU_BEGIN( m_gpuTimestamps, p_cmd, m_tsFrameIndex, ForwardBlend );
@@ -460,6 +463,7 @@ namespace Tomos
         for ( const TBlendEntry& e : blendDraws ) drawMesh( *e.m_dc, true );
 
         recordSprites( p_cmd, p_state, p_frame, true );
+        recordHooks( p_cmd, TRenderStage::AfterTransparent, hookCtx );
 
         vkCmdEndRendering( p_cmd );
 
@@ -515,6 +519,12 @@ namespace Tomos
                                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT );
         }
+    }
+
+    void TVkClusteredRenderer::recordHooks( VkCommandBuffer p_cmd, TRenderStage p_stage, const TRenderHookCtx& p_ctx )
+    {
+        for ( const THookEntry& entry : m_hooks )
+            if ( entry.m_stage == p_stage ) entry.m_hook->record( p_cmd, p_ctx );
     }
 
     void TVkClusteredRenderer::recordSprites( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame, bool p_blend )

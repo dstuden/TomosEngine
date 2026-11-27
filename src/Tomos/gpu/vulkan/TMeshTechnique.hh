@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vulkan/vulkan.h>
 
 namespace Tomos
@@ -8,8 +9,16 @@ namespace Tomos
     enum class TMeshTechniqueId : uint32_t
     {
         Forward = 0,
-        Ground  = 1,
-        Count
+    };
+
+    struct TMeshTechniqueDesc
+    {
+        std::string m_name;
+        std::string m_vertSpv;
+        std::string m_fragSpv;
+        std::string m_skinnedVertSpv;
+        bool        m_opaque = true;
+        bool        m_blend  = true;
     };
 
     // Unsupported slots stay VK_NULL_HANDLE; drawMesh skips.
@@ -45,23 +54,10 @@ namespace Tomos
 
     struct TMeshTechniqueCreateCtx
     {
-        VkDevice                                      m_device        = VK_NULL_HANDLE;
-        VkPipelineLayout                              m_layout        = VK_NULL_HANDLE;
-        const VkPipelineInputAssemblyStateCreateInfo* m_inputAsm      = nullptr;
-        const VkPipelineViewportStateCreateInfo*      m_viewportState = nullptr;
-        const VkPipelineMultisampleStateCreateInfo*   m_multisample   = nullptr;
-        const VkPipelineDynamicStateCreateInfo*       m_dynamicState  = nullptr;
+        VkDevice              m_device  = VK_NULL_HANDLE;
+        VkPipelineLayout      m_layout  = VK_NULL_HANDLE;
+        VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
     };
 
-    struct TMeshTechniqueCreateDesc
-    {
-        const char* m_staticVertSpv  = nullptr;
-        const char* m_skinnedVertSpv = nullptr;  // nullptr: no skinned variants
-        const char* m_fragSpv        = nullptr;
-        const char* m_label          = "mesh";
-        bool        m_createOpaque   = true;
-        bool        m_createBlend    = true;
-    };
-
-    void createMeshTechniquePipelines( const TMeshTechniqueCreateCtx& p_ctx, const TMeshTechniqueCreateDesc& p_desc, TMeshTechniquePipelines& p_out );
+    void createMeshTechniquePipelines( const TMeshTechniqueCreateCtx& p_ctx, const TMeshTechniqueDesc& p_desc, TMeshTechniquePipelines& p_out );
 }  // namespace Tomos

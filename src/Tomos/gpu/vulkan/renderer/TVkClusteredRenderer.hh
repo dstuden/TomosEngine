@@ -1,9 +1,13 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 #include <vulkan/vulkan.h>
 
 #include "Tomos/gpu/vulkan/TMeshTechnique.hh"
@@ -13,6 +17,8 @@
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/gpu/vulkan/TVkTextureTable.hh"
 #include "Tomos/gpu/vulkan/post/TPostStack.hh"
+#include "Tomos/gpu/vulkan/renderer/TRenderHook.hh"
+#include "Tomos/util/hash/TStringHash.hh"
 
 #if TOMOS_DEBUG
 #include "Tomos/util/profile/TGpuTimestamps.hh"
@@ -44,6 +50,18 @@ namespace Tomos
         [[nodiscard]] VkDescriptorSet       textureTableSet() const { return m_textureTable.set(); }
 
         [[nodiscard]] TPostStack& postStack() { return m_post; }
+
+        TMeshTechniqueId                              registerMeshTechnique( const TMeshTechniqueDesc& p_desc );
+        [[nodiscard]] std::optional<TMeshTechniqueId> findMeshTechnique( std::string_view p_name ) const;
+
+        template<std::derived_from<TRenderHook> T>
+        T& addRenderHook( TRenderStage p_stage, std::unique_ptr<T> p_hook )
+        {
+            T& hook = *p_hook;
+            addHook( p_stage, std::move( p_hook ) );
+            return hook;
+        }
+        void removeRenderHook( TRenderHook& p_hook );
 
         void forgetTexture( const TVkImage* p_image );
 
@@ -86,6 +104,7 @@ namespace Tomos
             VkDescriptorSet m_particleDrawSet = VK_NULL_HANDLE;
         };
 
+        void                       releaseSizedTargets();
         void                       createDepth();
         void                       createHdr();
         void                       createSceneColor();
@@ -101,6 +120,13 @@ namespace Tomos
         void                       resolveMsaaSampleCount();
         [[nodiscard]] bool         msaaEnabled() const { return m_msaaSamples != VK_SAMPLE_COUNT_1_BIT; }
         [[nodiscard]] TPostContext makePostContext();
+
+        [[nodiscard]] TMeshTechniqueCreateCtx techniqueCtx() const;
+        TMeshTechniqueId                      addTechniqueDesc( const TMeshTechniqueDesc& p_desc );
+        [[nodiscard]] TRenderTargetInfo       renderTargetInfo() const;
+        void                                  addHook( TRenderStage p_stage, std::unique_ptr<TRenderHook> p_hook );
+        void                                  notifyRenderHooks( bool p_pipelinesChanged );
+        void                                  recordHooks( VkCommandBuffer p_cmd, TRenderStage p_stage, const TRenderHookCtx& p_ctx );
 
         void recordShadowPasses( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
         void recordClusterCull( VkCommandBuffer p_cmd, const TFrameResources& p_frame );
@@ -167,15 +193,25 @@ namespace Tomos
         VkPipelineLayout m_particleSimPipeLayout  = VK_NULL_HANDLE;
         VkPipelineLayout m_particleDrawPipeLayout = VK_NULL_HANDLE;
 
-        VkPipeline                                                                          m_shadowPipeline        = VK_NULL_HANDLE;
-        VkPipeline                                                                          m_skinnedShadowPipeline = VK_NULL_HANDLE;
-        VkPipeline                                                                          m_shadowSpritePipeline  = VK_NULL_HANDLE;
-        VkPipeline                                                                          m_cullPipeline          = VK_NULL_HANDLE;
-        std::array<TMeshTechniquePipelines, static_cast<size_t>( TMeshTechniqueId::Count )> m_meshTechniques{};
-        VkPipeline                                                                          m_spriteCutoutPipeline = VK_NULL_HANDLE;
-        VkPipeline                                                                          m_spriteBlendPipeline  = VK_NULL_HANDLE;
-        VkPipeline                                                                          m_particleSimPipeline  = VK_NULL_HANDLE;
-        VkPipeline                                                                          m_particlePipeline     = VK_NULL_HANDLE;
+        VkPipeline m_shadowPipeline        = VK_NULL_HANDLE;
+        VkPipeline m_skinnedShadowPipeline = VK_NULL_HANDLE;
+        VkPipeline m_shadowSpritePipeline  = VK_NULL_HANDLE;
+        VkPipeline m_cullPipeline          = VK_NULL_HANDLE;
+        VkPipeline m_spriteCutoutPipeline  = VK_NULL_HANDLE;
+        VkPipeline m_spriteBlendPipeline   = VK_NULL_HANDLE;
+        VkPipeline m_particleSimPipeline   = VK_NULL_HANDLE;
+        VkPipeline m_particlePipeline      = VK_NULL_HANDLE;
+
+        std::vector<TMeshTechniqueDesc>      m_techniqueDescs;
+        std::vector<TMeshTechniquePipelines> m_meshTechniques;
+        TStringMap<TMeshTechniqueId>         m_techniqueByName;
+
+        struct THookEntry
+        {
+            TRenderStage                 m_stage = TRenderStage::AfterOpaque;
+            std::unique_ptr<TRenderHook> m_hook;
+        };
+        std::vector<THookEntry> m_hooks;
 
         std::vector<TFrameResources>                                   m_frames;
         std::unordered_map<TSpriteTexKey, VkDescriptorSet, TSpriteTexKeyHash> m_spriteTexSets;  // particles
