@@ -45,6 +45,8 @@ namespace Tomos
         bool  m_playing = true;
         float m_speed   = 1.0f;
 
+        uint32_t m_usedEpoch = 0;
+
         void applyOpts( const TBagAnimatedTextureRef& p_opts )
         {
             m_looping = p_opts.m_looping;

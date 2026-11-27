@@ -129,23 +129,26 @@ namespace Tomos
         return it != m_animatedByImage.end() ? it->second : nullptr;
     }
 
-    void TSceneResourceBag::tickAnimatedTextures( TVkGpu& p_gpu, float p_dt, const std::unordered_set<const TVkImage*>& p_inUse )
+    void TSceneResourceBag::markAnimated( const TVkImage* p_image )
     {
-        if ( p_inUse.empty() ) return;
+        if ( TAnimatedTexture* anim = findAnimatedTexture( p_image ) ) anim->m_usedEpoch = m_useEpoch;
+    }
 
+    void TSceneResourceBag::tickAnimatedTextures( TVkGpu& p_gpu, float p_dt )
+    {
         // Advance clocks first; only open a transfer batch when something is dirty.
-        std::vector<TAnimatedTexture*> dirty;
-        dirty.reserve( p_inUse.size() );
-        for ( const TVkImage* img : p_inUse )
-        {
-            TAnimatedTexture* anim = findAnimatedTexture( img );
-            if ( anim != nullptr && anim->advance( p_dt ) ) dirty.push_back( anim );
-        }
-        if ( dirty.empty() ) return;
+        bool anyDirty = false;
+        for ( const auto& anim : m_animatedTextures )
+            if ( anim->m_usedEpoch == m_useEpoch && anim->advance( p_dt ) ) anyDirty = true;
 
-        p_gpu.beginUploadBatch();
-        for ( TAnimatedTexture* anim : dirty ) anim->uploadIfDirty( p_gpu );
-        p_gpu.endUploadBatch();
+        if ( anyDirty )
+        {
+            p_gpu.beginUploadBatch();
+            for ( const auto& anim : m_animatedTextures )
+                if ( anim->m_usedEpoch == m_useEpoch ) anim->uploadIfDirty( p_gpu );
+            p_gpu.endUploadBatch();
+        }
+        ++m_useEpoch;
     }
 
     void TSceneResourceBag::destroyAnimatedTexture( TVkGpu* p_gpu, TAnimatedTexture* p_anim )

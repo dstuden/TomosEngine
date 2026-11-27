@@ -46,8 +46,12 @@ namespace Tomos
         TAnimatedTexture*       findAnimatedTexture( const TVkImage* p_image );
         const TAnimatedTexture* findAnimatedTexture( const TVkImage* p_image ) const;
 
-        // Advance only animated textures whose TVkImage* appears in p_inUse.
-        void tickAnimatedTextures( TVkGpu& p_gpu, float p_dt, const std::unordered_set<const TVkImage*>& p_inUse );
+        void markTextureUsed( const TVkImage* p_image )
+        {
+            if ( !m_animatedByImage.empty() ) markAnimated( p_image );
+        }
+
+        void tickAnimatedTextures( TVkGpu& p_gpu, float p_dt );
 
         // Static -> loadImage (path-deduped). Animated + p_shared -> one instance per path
         // (opts at create only; cache hits do not applyOpts). Animated + !p_shared -> unique.
@@ -73,9 +77,11 @@ namespace Tomos
         };
 
         void bumpGeneration() { ++m_generation; }
+        void markAnimated( const TVkImage* p_image );
         void destroyAnimatedTexture( TVkGpu* p_gpu, TAnimatedTexture* p_anim );
 
         TResourceGeneration                                m_generation = 1;
+        uint32_t                                           m_useEpoch   = 1;
         std::vector<std::unique_ptr<TAudioClip>>           m_clips;
         std::unordered_map<std::string, TAudioClip*>       m_clipsByPath;
         std::vector<std::unique_ptr<TVkImage>>             m_images;

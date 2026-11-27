@@ -7,7 +7,6 @@ namespace Tomos
     class TScene;
     class TVkGpu;
 
-    // Advances scene-bag animated textures each frame (before render populate).
     class TAnimatedTextureSystem : public TSystem
     {
     public:
@@ -20,6 +19,8 @@ namespace Tomos
         [[nodiscard]] bool matches( const TComponent& /*p_component*/ ) const override { return false; }
 
         void update( float p_dt ) override;
+
+        [[nodiscard]] TSystemPhaseMask pausedPhases() const override { return phaseMask( TSystemPhase::Update ); }
 
     private:
         TScene* m_scene = nullptr;
