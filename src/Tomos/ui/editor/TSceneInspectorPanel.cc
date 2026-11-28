@@ -6,6 +6,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Tomos/core/app/TApplication.hh"
@@ -17,8 +18,8 @@
 #include "Tomos/systems/mesh/TMeshComponent.hh"
 #include "Tomos/systems/particle/TParticleEmitterComponent.hh"
 #include "Tomos/systems/physics/TColliderComponent.hh"
+#include "Tomos/systems/physics/TPhysicsLayers.hh"
 #include "Tomos/systems/physics/TRigidBodyComponent.hh"
-#include "Tomos/systems/physics/TSpringComponent.hh"
 #include "Tomos/systems/script/TScriptComponent.hh"
 #include "Tomos/systems/script/TScriptRegistry.hh"
 #include "Tomos/systems/sprite/TSpriteComponent.hh"
@@ -26,6 +27,7 @@
 #include "Tomos/systems/texture/TAnimatedTexture.hh"
 #include "Tomos/ui/editor/TAssetBrowserPanel.hh"
 #include "Tomos/ui/editor/TSceneEditorContext.hh"
+#include "Tomos/util/hash/TStringHash.hh"
 #include "Tomos/util/math/TDecompose.hh"
 #include "Tomos/util/reflect/TReflectEnum.hh"
 #include "Tomos/util/reflect/TReflectImGui.hh"
@@ -156,7 +158,7 @@ namespace Tomos
                 ImGui::TextDisabled( "Ambient: uniform fill (color x intensity); transform ignored." );
         }
 
-        void editMesh( TMeshComponent& p_mesh, bool p_skinned, TSceneEditorContext& p_ctx )
+        void editMesh( TMeshComponent& p_mesh, TSceneEditorContext& p_ctx )
         {
             ImGui::Text( "Mesh ptr: %s", p_mesh.m_mesh ? "bound" : "null" );
             ImGui::Text( "Material: %s", p_mesh.m_material ? "bound" : "null" );
@@ -210,12 +212,6 @@ namespace Tomos
                         p_mesh.bind( std::move( newRef ), mesh, mat, assets.generation() );
                     }
                 }
-            }
-
-            if ( p_skinned )
-            {
-                auto* sk = dynamic_cast<TSkinnedMeshComponent*>( &p_mesh );
-                if ( sk != nullptr ) ImGui::Text( "Joints: %zu", sk->m_joints.size() );
             }
 
             ImGui::Separator();
@@ -307,6 +303,11 @@ namespace Tomos
             if ( ImGui::DragFloat( "Rotation (deg)", &rotDeg, 0.5f ) ) p_spr.m_rotation = glm::radians( rotDeg );
             ImGui::DragFloat2( "UV min", &p_spr.m_uvMin.x, 0.01f );
             ImGui::DragFloat2( "UV max", &p_spr.m_uvMax.x, 0.01f );
+            if ( ImGui::TreeNode( "Flipbook" ) )
+            {
+                Reflect::editFields( p_spr.m_flipbook );
+                ImGui::TreePop();
+            }
             ImGui::Checkbox( "Visible", &p_spr.m_visible );
             ImGui::Checkbox( "Static", &p_spr.m_static );
             int shadowMode = Reflect::enumIndex( p_spr.m_shadowMode );
@@ -357,6 +358,7 @@ namespace Tomos
                 if ( p_ctx.m_bag != nullptr ) p_a.rebind( *p_ctx.m_bag );
             }
             ImGui::Text( "Clip: %s", p_a.m_clip ? p_a.m_clip->m_name.c_str() : "(none)" );
+            ImGui::Text( "Bus: %s", p_a.m_bus.empty() ? "master" : p_a.m_bus.c_str() );
             ImGui::Text( "Playing: %s", p_a.m_playing ? "yes" : "no" );
             if ( ImGui::Button( "Play" ) ) p_a.play( true );
             ImGui::SameLine();
@@ -378,6 +380,7 @@ namespace Tomos
                 p_col.m_shape = Reflect::enumFromIndex<TColliderShape>( shape );
             ImGui::Checkbox( "Enabled", &p_col.m_enabled );
             ImGui::Checkbox( "Trigger", &p_col.m_isTrigger );
+            ImGui::Checkbox( "Report contacts", &p_col.m_reportContacts );
             if ( p_col.m_shape == TColliderShape::Sphere )
             {
                 ImGui::DragFloat( "Radius (local)", &p_col.m_radius, 0.01f, 0.0f, 100.0f );
@@ -402,25 +405,77 @@ namespace Tomos
             {
                 ImGui::TextUnformatted( p_label );
                 ImGui::PushID( p_label );
-                for ( int i = 0; i < 8; ++i )
+                const TPhysicsLayerNames& names = TPhysicsLayerNames::get();
+                bool                      first = true;
+                for ( uint32_t i = 0; i < TPhysicsLayerNames::g_kCount; ++i )
                 {
-                    if ( i > 0 ) ImGui::SameLine();
-                    bool on = ( p_bits & ( 1u << i ) ) != 0;
-                    char buf[ 4 ];
-                    std::snprintf( buf, sizeof( buf ), "%d", i );
-                    if ( ImGui::Checkbox( buf, &on ) )
+                    const uint32_t         layer = TPhysicsLayer::bit( i );
+                    const std::string_view name  = names.name( layer );
+                    if ( name.empty() ) continue;
+                    if ( !first ) ImGui::SameLine();
+                    first = false;
+
+                    bool on = ( p_bits & layer ) != 0;
+                    ImGui::PushID( static_cast<int>( i ) );
+                    if ( ImGui::Checkbox( "##bit", &on ) )
                     {
                         if ( on )
-                            p_bits |= ( 1u << i );
+                            p_bits |= layer;
                         else
-                            p_bits &= ~( 1u << i );
+                            p_bits &= ~layer;
                     }
+                    ImGui::PopID();
+                    ImGui::SameLine( 0.0f, 2.0f );
+                    ImGui::TextUnformatted( name.data(), name.data() + name.size() );
                 }
                 ImGui::InputScalar( "hex", ImGuiDataType_U32, &p_bits, nullptr, nullptr, "%08X", ImGuiInputTextFlags_CharsHexadecimal );
                 ImGui::PopID();
             };
             editBits( "Layer", p_col.m_layer );
             editBits( "Mask", p_col.m_mask );
+        }
+
+        void editScript( TScriptComponent& p_sc )
+        {
+            const std::string_view name = p_sc.typeName();
+            if ( name.empty() )
+            {
+                ImGui::TextDisabled( "Unregistered script (not serialized)." );
+                ImGui::TextDisabled( "Register with TScriptRegistry for save/load." );
+                return;
+            }
+            ImGui::Text( "Type: %.*s", static_cast<int>( name.size() ), name.data() );
+            TScriptRegistry::get().editFields( p_sc.script() );
+        }
+
+        using TComponentEditor = void ( * )( TComponent&, TSceneNode&, TSceneEditorContext& );
+
+        const TStringMap<TComponentEditor>& componentEditors()
+        {
+            static const TStringMap<TComponentEditor> sEditors{
+                    { "camera", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& ) { editCamera( dynamic_cast<TCameraComponent&>( p_c ) ); } },
+                    { "light",
+                      []( TComponent& p_c, TSceneNode& p_node, TSceneEditorContext& ) { editLight( dynamic_cast<TLightComponent&>( p_c ), p_node ); } },
+                    { "mesh", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& p_ctx ) { editMesh( dynamic_cast<TMeshComponent&>( p_c ), p_ctx ); } },
+                    { "skinnedMesh",
+                      []( TComponent& p_c, TSceneNode&, TSceneEditorContext& p_ctx )
+                      {
+                          auto& skinned = dynamic_cast<TSkinnedMeshComponent&>( p_c );
+                          ImGui::Text( "Joints: %zu", skinned.m_joints.size() );
+                          editMesh( skinned, p_ctx );
+                      } },
+                    { "animator", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& ) { editAnimator( dynamic_cast<TAnimatorComponent&>( p_c ) ); } },
+                    { "sprite",
+                      []( TComponent& p_c, TSceneNode&, TSceneEditorContext& p_ctx ) { editSprite( dynamic_cast<TSpriteComponent&>( p_c ), p_ctx ); } },
+                    { "spriteRig", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& ) { editSpriteRig( dynamic_cast<TSpriteRigComponent&>( p_c ) ); } },
+                    { "particleEmitter", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& p_ctx )
+                      { editParticle( dynamic_cast<TParticleEmitterComponent&>( p_c ), p_ctx ); } },
+                    { "audio", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& p_ctx ) { editAudio( dynamic_cast<TAudioComponent&>( p_c ), p_ctx ); } },
+                    { "rigidBody", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& ) { editRigidBody( dynamic_cast<TRigidBodyComponent&>( p_c ) ); } },
+                    { "collider", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& ) { editCollider( dynamic_cast<TColliderComponent&>( p_c ) ); } },
+                    { "script", []( TComponent& p_c, TSceneNode&, TSceneEditorContext& ) { editScript( dynamic_cast<TScriptComponent&>( p_c ) ); } },
+            };
+            return sEditors;
         }
     }  // namespace
 
@@ -453,58 +508,28 @@ namespace Tomos
         ImGui::Separator();
         ImGui::Text( "Components (%zu)", node->getComponents().size() );
 
-        const std::vector<TComponent*>& comps = node->getComponents();
+        const std::vector<TComponent*>&     comps   = node->getComponents();
+        const TStringMap<TComponentEditor>& editors = componentEditors();
 
         for ( size_t i = 0; i < comps.size(); ++i )
         {
             TComponent* c = comps[ i ];
             if ( c == nullptr ) continue;
-            std::string typeName = TComponentRegistry::get().typeOf( *c );
-            if ( typeName.empty() )
-            {
-                if ( dynamic_cast<TScriptComponent*>( c ) != nullptr )
-                    typeName = "script";
-                else
-                    typeName = "unknown";
-            }
+            const TComponentTypeInfo* info   = TComponentRegistry::get().infoOf( *c );
+            auto*                     sprite = info == nullptr ? dynamic_cast<TSpriteComponent*>( c ) : nullptr;
+            const char*               label  = info != nullptr ? info->m_type.c_str() : sprite != nullptr ? "sprite (instances)" : "unknown";
 
             ImGui::PushID( static_cast<int>( i ) );
-            const bool open = ImGui::CollapsingHeader( typeName.c_str(), ImGuiTreeNodeFlags_DefaultOpen );
+            const bool open = ImGui::CollapsingHeader( label, ImGuiTreeNodeFlags_DefaultOpen );
             if ( open )
             {
-                if ( auto* cam = dynamic_cast<TCameraComponent*>( c ) )
-                    editCamera( *cam );
-                else if ( auto* lit = dynamic_cast<TLightComponent*>( c ) )
-                    editLight( *lit, *node );
-                else if ( auto* sk = dynamic_cast<TSkinnedMeshComponent*>( c ) )
-                    editMesh( *sk, true, p_ctx );
-                else if ( auto* mesh = dynamic_cast<TMeshComponent*>( c ) )
-                    editMesh( *mesh, false, p_ctx );
-                else if ( auto* anim = dynamic_cast<TAnimatorComponent*>( c ) )
-                    editAnimator( *anim );
-                else if ( auto* spr = dynamic_cast<TSpriteComponent*>( c ) )
-                    editSprite( *spr, p_ctx );
-                else if ( auto* rig = dynamic_cast<TSpriteRigComponent*>( c ) )
-                    editSpriteRig( *rig );
-                else if ( auto* part = dynamic_cast<TParticleEmitterComponent*>( c ) )
-                    editParticle( *part, p_ctx );
-                else if ( auto* aud = dynamic_cast<TAudioComponent*>( c ) )
-                    editAudio( *aud, p_ctx );
-                else if ( auto* rb = dynamic_cast<TRigidBodyComponent*>( c ) )
-                    editRigidBody( *rb );
-                else if ( auto* col = dynamic_cast<TColliderComponent*>( c ) )
-                    editCollider( *col );
-                else if ( auto* spring = dynamic_cast<TSpringComponent*>( c ) )
-                    Reflect::editFields( *spring );
-                else if ( auto* sc = dynamic_cast<TScriptComponent*>( c ) )
-                {
-                    const std::string name = sc->typeName();
-                    if ( name.empty() )
-                        ImGui::TextDisabled( "Unregistered script (not serialized)." );
-                    else
-                        ImGui::Text( "Type: %s", name.c_str() );
-                    ImGui::TextDisabled( "Register with TScriptRegistry for save/load." );
-                }
+                const auto bespoke = info != nullptr ? editors.find( info->m_type ) : editors.end();
+                if ( bespoke != editors.end() )
+                    bespoke->second( *c, *node, p_ctx );
+                else if ( info != nullptr && info->m_editFields )
+                    info->m_editFields( *c );
+                else if ( sprite != nullptr )
+                    editSprite( *sprite, p_ctx );
 
                 if ( ImGui::SmallButton( "Remove" ) ) node->removeComponent( c );
             }

@@ -4,13 +4,17 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
+#include <typeindex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "Tomos/core/scene/TSceneNode.hh"
 #include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/asset/TAssetSystem.hh"
+#include "Tomos/util/hash/TStringHash.hh"
 #include "Tomos/util/reflect/TReflectResolve.hh"
 
 namespace Tomos
@@ -35,11 +39,16 @@ namespace Tomos
     {
         std::string                                                                                m_type;
         std::string                                                                                m_label;
+        std::type_index                                                                                 m_typeIndex = typeid( void );
         std::function<std::unique_ptr<TComponent>()>                                               m_create;
-        std::function<bool( const TComponent& )>                                                   m_matches;
         std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>            m_save;
         std::function<std::unique_ptr<TComponent>( const nlohmann::json&, TComponentResolveCtx& )> m_load;
+        std::function<bool( TComponent& )>                                                              m_editFields;
+        std::function<void( const TComponent&, const TAssetSystem&, std::unordered_set<std::string>& )> m_collectAssets;
     };
+
+    void collectMeshAssets( const TComponent& p_component, const TAssetSystem& p_assets, std::unordered_set<std::string>& p_used );
+    void collectAnimatorAssets( const TComponent& p_component, const TAssetSystem& p_assets, std::unordered_set<std::string>& p_used );
 
     class TComponentRegistry
     {
@@ -49,14 +58,15 @@ namespace Tomos
         void registerType( TComponentTypeInfo p_info );
 
         [[nodiscard]] const std::vector<TComponentTypeInfo>& types() const { return m_types; }
-        [[nodiscard]] const TComponentTypeInfo*              find( const std::string& p_type ) const;
+        [[nodiscard]] const TComponentTypeInfo*              find( std::string_view p_type ) const;
 
-        [[nodiscard]] std::string typeOf( const TComponent& p_component ) const;
+        [[nodiscard]] const TComponentTypeInfo* infoOf( const TComponent& p_component ) const;
+        [[nodiscard]] std::string_view          typeOf( const TComponent& p_component ) const;
 
         [[nodiscard]] nlohmann::json              saveComponent( const TComponent& p_component, const TComponentResolveCtx& p_ctx ) const;
         [[nodiscard]] std::unique_ptr<TComponent> loadComponent( const nlohmann::json& p_json, TComponentResolveCtx& p_ctx ) const;
 
-        [[nodiscard]] std::unique_ptr<TComponent> createDefault( const std::string& p_type ) const;
+        [[nodiscard]] std::unique_ptr<TComponent> createDefault( std::string_view p_type ) const;
 
         // After wireNodeHandles: refresh TSkinJoint::m_node from handles.
         static void wireSkinnedJoints( std::vector<TPendingSkinnedJoints>& p_pending, TLevelStore* p_store );
@@ -67,9 +77,10 @@ namespace Tomos
 
     private:
         TComponentRegistry() = default;
-        void                                    ensureDefaults();
-        std::vector<TComponentTypeInfo>         m_types;
-        std::unordered_map<std::string, size_t> m_byType;
-        bool                                    m_defaultsRegistered = false;
+        void                                        ensureDefaults();
+        std::vector<TComponentTypeInfo>             m_types;
+        TStringMap<size_t>                          m_byType;
+        std::unordered_map<std::type_index, size_t> m_byTypeIndex;
+        bool                                        m_defaultsRegistered = false;
     };
 }  // namespace Tomos

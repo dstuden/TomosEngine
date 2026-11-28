@@ -6,12 +6,11 @@
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/systems/TComponentRegistry.hh"
-#include "Tomos/systems/animation/TAnimatorComponent.hh"
 #include "Tomos/systems/asset/TAssetLoadQueue.hh"
-#include "Tomos/systems/mesh/TMeshComponent.hh"
 #include "Tomos/util/logger/TLogger.hh"
 #include "Tomos/util/path/TPath.hh"
 
@@ -68,33 +67,23 @@ namespace Tomos
             return j;
         }
 
-        void collectUsedAssets( const TSceneNode& p_node, const TAssetSystem& p_assets, std::unordered_set<std::string>& p_used )
+        void collectUsedAssets( const TScene& p_scene, const TAssetSystem& p_assets, std::unordered_set<std::string>& p_used )
         {
-            for ( TComponent* c : p_node.getComponents() )
+            const TComponentRegistry& registry = TComponentRegistry::get();
+            for ( TSceneNode* child : p_scene.getChildren() )
             {
-                if ( c == nullptr ) continue;
-                if ( const auto* mesh = dynamic_cast<const TMeshComponent*>( c ) )
-                {
-                    TMeshAssetRef ref = mesh->m_ref;
-                    if ( ref.empty() ) ( void ) p_assets.resolveMesh( mesh->m_mesh, mesh->m_material, ref );
-                    if ( !ref.empty() ) p_used.insert( ref.m_assetName );
-                }
-                if ( const auto* anim = dynamic_cast<const TAnimatorComponent*>( c ) )
-                {
-                    TClipAssetRef ref = anim->m_clipRef;
-                    if ( ref.empty() && anim->m_clip != nullptr ) ( void ) p_assets.resolveClip( anim->m_clip, ref );
-                    if ( !ref.empty() ) p_used.insert( ref.m_assetName );
-                    for ( const TAnimState& state : anim->m_stateMachine.m_states )
-                    {
-                        TClipAssetRef sRef = state.m_clipRef;
-                        if ( sRef.empty() && state.m_clip != nullptr ) ( void ) p_assets.resolveClip( state.m_clip, sRef );
-                        if ( !sRef.empty() ) p_used.insert( sRef.m_assetName );
-                    }
-                }
-            }
-            for ( TSceneNode* child : p_node.getChildren() )
-            {
-                if ( child != nullptr && !child->m_transient ) collectUsedAssets( *child, p_assets, p_used );
+                if ( child == nullptr ) continue;
+                child->visitSubtree(
+                        [ & ]( TSceneNode& p_node )
+                        {
+                            if ( p_node.m_transient ) return false;
+                            for ( TComponent* c : p_node.getComponents() )
+                            {
+                                const TComponentTypeInfo* info = c != nullptr ? registry.infoOf( *c ) : nullptr;
+                                if ( info != nullptr && info->m_collectAssets ) info->m_collectAssets( *c, p_assets, p_used );
+                            }
+                            return true;
+                        } );
             }
         }
 
@@ -142,10 +131,7 @@ namespace Tomos
         const std::string resolvedPath = TPath::resolveString( p_path );
 
         std::unordered_set<std::string> usedAssets;
-        for ( TSceneNode* child : p_scene.getChildren() )
-        {
-            if ( child != nullptr && !child->m_transient ) collectUsedAssets( *child, p_assets, usedAssets );
-        }
+        collectUsedAssets( p_scene, p_assets, usedAssets );
 
         json doc;
 

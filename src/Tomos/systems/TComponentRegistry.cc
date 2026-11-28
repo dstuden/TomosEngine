@@ -56,6 +56,28 @@ namespace Tomos
         void rebindAudio( TAudioComponent& p_a, TComponentResolveCtx& p_ctx, const json& ) { p_a.rebind( p_ctx.m_bag ); }
     }  // namespace
 
+    void collectMeshAssets( const TComponent& p_component, const TAssetSystem& p_assets, std::unordered_set<std::string>& p_used )
+    {
+        const auto&   mesh = dynamic_cast<const TMeshComponent&>( p_component );
+        TMeshAssetRef ref  = mesh.m_ref;
+        if ( ref.empty() ) ( void ) p_assets.resolveMesh( mesh.m_mesh, mesh.m_material, ref );
+        if ( !ref.empty() ) p_used.insert( ref.m_assetName );
+    }
+
+    void collectAnimatorAssets( const TComponent& p_component, const TAssetSystem& p_assets, std::unordered_set<std::string>& p_used )
+    {
+        const auto&   anim = dynamic_cast<const TAnimatorComponent&>( p_component );
+        TClipAssetRef ref  = anim.m_clipRef;
+        if ( ref.empty() && anim.m_clip != nullptr ) ( void ) p_assets.resolveClip( anim.m_clip, ref );
+        if ( !ref.empty() ) p_used.insert( ref.m_assetName );
+        for ( const TAnimState& state : anim.m_stateMachine.m_states )
+        {
+            TClipAssetRef stateRef = state.m_clipRef;
+            if ( stateRef.empty() && state.m_clip != nullptr ) ( void ) p_assets.resolveClip( state.m_clip, stateRef );
+            if ( !stateRef.empty() ) p_used.insert( stateRef.m_assetName );
+        }
+    }
+
     TComponentRegistry& TComponentRegistry::get()
     {
         static TComponentRegistry sInstance;
@@ -65,54 +87,58 @@ namespace Tomos
 
     void TComponentRegistry::registerType( TComponentTypeInfo p_info )
     {
-        const std::string type = p_info.m_type;
-        const auto        it   = m_byType.find( type );
-        if ( it != m_byType.end() )
+        size_t index = m_types.size();
+        if ( const auto it = m_byType.find( p_info.m_type ); it != m_byType.end() )
         {
-            m_types[ it->second ] = std::move( p_info );
-            return;
+            index = it->second;
+            m_byTypeIndex.erase( m_types[ index ].m_typeIndex );
+            m_types[ index ] = std::move( p_info );
         }
-        m_byType[ type ] = m_types.size();
-        m_types.push_back( std::move( p_info ) );
+        else
+        {
+            m_byType.emplace( p_info.m_type, index );
+            m_types.push_back( std::move( p_info ) );
+        }
+        m_byTypeIndex[ m_types[ index ].m_typeIndex ] = index;
     }
 
-    const TComponentTypeInfo* TComponentRegistry::find( const std::string& p_type ) const
+    const TComponentTypeInfo* TComponentRegistry::find( std::string_view p_type ) const
     {
         const auto it = m_byType.find( p_type );
         return it != m_byType.end() ? &m_types[ it->second ] : nullptr;
     }
 
-    std::string TComponentRegistry::typeOf( const TComponent& p_component ) const
+    const TComponentTypeInfo* TComponentRegistry::infoOf( const TComponent& p_component ) const
     {
-        for ( const auto& info : m_types )
-        {
-            if ( info.m_matches( p_component ) ) return info.m_type;
-        }
-        return {};
+        const auto it = m_byTypeIndex.find( typeid( p_component ) );
+        return it != m_byTypeIndex.end() ? &m_types[ it->second ] : nullptr;
+    }
+
+    std::string_view TComponentRegistry::typeOf( const TComponent& p_component ) const
+    {
+        const TComponentTypeInfo* info = infoOf( p_component );
+        return info != nullptr ? std::string_view( info->m_type ) : std::string_view{};
     }
 
     nlohmann::json TComponentRegistry::saveComponent( const TComponent& p_component, const TComponentResolveCtx& p_ctx ) const
     {
-        for ( const auto& info : m_types )
-        {
-            if ( !info.m_matches( p_component ) ) continue;
-            json j = info.m_save( p_component, p_ctx );
-            if ( j.is_null() ) return nullptr;
-            j[ "type" ] = info.m_type;
-            return j;
-        }
-        return nullptr;
+        const TComponentTypeInfo* info = infoOf( p_component );
+        if ( info == nullptr || !info->m_save ) return nullptr;
+        json j = info->m_save( p_component, p_ctx );
+        if ( j.is_null() ) return nullptr;
+        j[ "type" ] = info->m_type;
+        return j;
     }
 
     std::unique_ptr<TComponent> TComponentRegistry::loadComponent( const nlohmann::json& p_json, TComponentResolveCtx& p_ctx ) const
     {
         if ( !p_json.is_object() || !p_json.contains( "type" ) ) return nullptr;
-        const auto* info = find( p_json[ "type" ].get<std::string>() );
+        const auto* info = find( p_json[ "type" ].get_ref<const std::string&>() );
         if ( info == nullptr || !info->m_load ) return nullptr;
         return info->m_load( p_json, p_ctx );
     }
 
-    std::unique_ptr<TComponent> TComponentRegistry::createDefault( const std::string& p_type ) const
+    std::unique_ptr<TComponent> TComponentRegistry::createDefault( std::string_view p_type ) const
     {
         const auto* info = find( p_type );
         if ( info == nullptr || !info->m_create ) return nullptr;
@@ -184,8 +210,8 @@ namespace Tomos
                 "script", "Script",
                 []( const TComponent& p_c, const TComponentResolveCtx& p_ctx )
                 {
-                    const auto&       sc         = dynamic_cast<const TScriptComponent&>( p_c );
-                    const std::string scriptType = sc.typeName();
+                    const auto&            sc         = dynamic_cast<const TScriptComponent&>( p_c );
+                    const std::string_view scriptType = sc.typeName();
                     if ( scriptType.empty() ) return json( nullptr );
 
                     const Reflect::TFieldResolveCtx fields = Reflect::fieldCtxFrom( p_ctx );

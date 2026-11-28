@@ -5,13 +5,13 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "Tomos/core/app/TApplication.hh"
 #include "Tomos/systems/TComponentRegistry.hh"
 #include "Tomos/systems/physics/TColliderComponent.hh"
-#include "Tomos/systems/script/TScriptComponent.hh"
 #include "Tomos/systems/sprite/TSpriteComponent.hh"
 #include "Tomos/ui/editor/TAssetBrowserPanel.hh"
 #include "Tomos/util/logger/TLogger.hh"
@@ -62,14 +62,8 @@ namespace Tomos
             for ( TComponent* c : p_node.getComponents() )
             {
                 if ( c == nullptr ) continue;
-                std::string t = reg.typeOf( *c );
-                if ( t.empty() )
-                {
-                    if ( dynamic_cast<TScriptComponent*>( c ) )
-                        t = "script";
-                    else
-                        continue;
-                }
+                const std::string_view t = reg.typeOf( *c );
+                if ( t.empty() ) continue;
                 char tag = static_cast<char>( std::toupper( static_cast<unsigned char>( t[ 0 ] ) ) );
                 if ( t == "skinnedMesh" ) tag = 'K';
                 if ( t == "rigidBody" ) tag = 'B';

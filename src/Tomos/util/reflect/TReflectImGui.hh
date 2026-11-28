@@ -93,6 +93,10 @@ namespace Tomos::Reflect
                         changed = ImGui::DragInt( label, &p_obj.[:m:] ) || changed;
                     }
                 }
+                else if constexpr ( std::is_same_v<MT, uint16_t> )
+                {
+                    changed = ImGui::DragScalar( label, ImGuiDataType_U16, &p_obj.[:m:] ) || changed;
+                }
                 else if constexpr ( std::is_same_v<MT, uint32_t> )
                 {
                     int v = static_cast<int>( p_obj.[:m:] );

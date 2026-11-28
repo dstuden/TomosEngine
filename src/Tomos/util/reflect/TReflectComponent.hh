@@ -1,24 +1,29 @@
 #pragma once
 
+#include <concepts>
 #include <functional>
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <typeindex>
 #include <typeinfo>
 
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/TComponentRegistry.hh"
 #include "Tomos/util/reflect/TReflectFields.hh"
 
+#if TOMOS_HAS_EDITOR
+#include "Tomos/util/reflect/TReflectImGui.hh"
+#endif
+
+namespace Tomos
+{
+    class TAnimatorComponent;
+    class TMeshComponent;
+}  // namespace Tomos
+
 namespace Tomos::Reflect
 {
-    // Exact dynamic type match, so derived components do not serialize as their base entry.
-    template<typename T>
-    std::function<bool( const TComponent& )> makeMatcher()
-    {
-        return []( const TComponent& p_c ) { return typeid( p_c ) == typeid( T ); };
-    }
-
     template<typename T>
     TComponentTypeInfo makeComponentStub( const char* p_type, const char* p_label,
                                           std::function<nlohmann::json( const TComponent&, const TComponentResolveCtx& )>            p_save,
@@ -34,12 +39,12 @@ namespace Tomos::Reflect
         }
 
         return TComponentTypeInfo{
-                .m_type    = p_type,
-                .m_label   = p_label,
-                .m_create  = std::move( p_create ),
-                .m_matches = makeMatcher<T>(),
-                .m_save    = std::move( p_save ),
-                .m_load    = std::move( p_load ),
+                .m_type      = p_type,
+                .m_label     = p_label,
+                .m_typeIndex = std::type_index( typeid( T ) ),
+                .m_create    = std::move( p_create ),
+                .m_save      = std::move( p_save ),
+                .m_load      = std::move( p_load ),
         };
     }
 
@@ -68,13 +73,11 @@ namespace Tomos::Reflect
         };
     }
 
-    // Reflected field JSON. After load: T::onLoaded() if present, then p_postLoad (gets the
-    // resolve context and the component JSON).
     template<typename T>
         requires( hasAnnotation<ComponentMeta>( ^^T ) )
     TComponentTypeInfo makePodComponent( std::function<void( T&, TComponentResolveCtx&, const nlohmann::json& )> p_postLoad = nullptr )
     {
-        return makeComponentStub<T>(
+        TComponentTypeInfo info = makeComponentStub<T>(
                 []( const TComponent& p_c, const TComponentResolveCtx& p_ctx )
                 {
                     // Matcher should guarantee type; pointer cast avoids UB on mismatch.
@@ -94,6 +97,20 @@ namespace Tomos::Reflect
                     if ( p_postLoad ) p_postLoad( *obj, p_ctx, p_j );
                     return obj;
                 } );
+#if TOMOS_HAS_EDITOR
+        info.m_editFields = []( TComponent& p_c )
+        {
+            auto* obj = dynamic_cast<T*>( &p_c );
+            if ( obj == nullptr || !editFields( *obj ) ) return false;
+            if constexpr ( requires( T& t ) { t.onLoaded(); } ) obj->onLoaded();
+            return true;
+        };
+#endif
+        if constexpr ( std::derived_from<T, TMeshComponent> )
+            info.m_collectAssets = &collectMeshAssets;
+        else if constexpr ( std::derived_from<T, TAnimatorComponent> )
+            info.m_collectAssets = &collectAnimatorAssets;
+        return info;
     }
 
 #else
