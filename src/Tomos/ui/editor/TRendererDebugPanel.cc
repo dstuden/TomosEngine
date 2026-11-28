@@ -47,7 +47,7 @@ namespace Tomos
                     app.config().m_windowHeight = static_cast<unsigned int>( app.window().getData().m_height );
                 }
                 app.window().setWindowMode( mode );
-                app.config().m_windowMode = TWindow::windowModeToString( mode );
+                app.config().m_windowMode = mode;
                 if ( mode == TWindowMode::Windowed )
                 {
                     app.config().m_windowWidth  = static_cast<unsigned int>( app.window().windowedWidth() );
@@ -57,11 +57,11 @@ namespace Tomos
             }
 
             int policyIdx = Reflect::enumIndex( gpu->swapchainPresentPolicy() );
-            if ( ImGui::Combo( "Present mode", &policyIdx, Reflect::enumImGuiItems<TVkGpu::TSwapchainPresentPolicy>() ) )
+            if ( ImGui::Combo( "Present mode", &policyIdx, Reflect::enumImGuiItems<TPresentPolicy>() ) )
             {
-                const auto policy = Reflect::enumFromIndex<TVkGpu::TSwapchainPresentPolicy>( policyIdx );
+                const auto policy = Reflect::enumFromIndex<TPresentPolicy>( policyIdx );
                 gpu->setSwapchainPresentPolicy( policy );
-                app.config().m_presentMode = TVkGpu::presentPolicyToString( policy );
+                app.config().m_presentMode = policy;
                 app.configManager().save();
             }
             ImGui::Text( "Active VkPresentMode: %s", TVkGpu::vkPresentModeName( gpu->activePresentMode() ) );

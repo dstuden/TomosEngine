@@ -4,6 +4,13 @@
 
 namespace Tomos
 {
+    enum class TPresentPolicy
+    {
+        Fifo,
+        Mailbox,
+        Immediate,
+    };
+
     enum class TBufUsage : uint32_t
     {
         None     = 0,
