@@ -11,7 +11,9 @@
 #include <utility>
 #include <vector>
 
+#include "Tomos/core/ecs/TECS.hh"
 #include "Tomos/core/scene/TSceneNode.hh"
+#include "Tomos/systems/physics/TPhysicsShapes.hh"
 #include "Tomos/util/math/TDecompose.hh"
 #include "Tomos/util/memory/TArenaAllocator.hh"
 #include "Tomos/util/memory/TFrameAllocator.hh"
@@ -20,10 +22,10 @@
 
 namespace Tomos
 {
+    using namespace PhysicsShapes;
+
     namespace
     {
-        constexpr float g_kEpsilon = 1e-6f;
-
         glm::vec3 safeInv( const glm::vec3& p_v )
         {
             return { p_v.x > g_kEpsilon ? 1.0f / p_v.x : 0.0f, p_v.y > g_kEpsilon ? 1.0f / p_v.y : 0.0f, p_v.z > g_kEpsilon ? 1.0f / p_v.z : 0.0f };
@@ -60,6 +62,15 @@ namespace Tomos
                      { cell( p_box.m_max.x ), cell( p_box.m_max.y ), cell( p_box.m_max.z ) } };
         }
 
+        uint64_t cellKey( int p_x, int p_y, int p_z )
+        {
+            const auto ux = static_cast<uint32_t>( p_x );
+            const auto uy = static_cast<uint32_t>( p_y );
+            const auto uz = static_cast<uint32_t>( p_z );
+            return ( static_cast<uint64_t>( ux ) * 73856093ull ) ^ ( static_cast<uint64_t>( uy ) * 19349663ull ) ^
+                   ( static_cast<uint64_t>( uz ) * 83492791ull );
+        }
+
         uint64_t shapeHash( const TColliderComponent& p_col )
         {
             uint64_t h   = 1469598103934665603ull;  // FNV-1a
@@ -75,435 +86,26 @@ namespace Tomos
             return h;
         }
 
-        glm::vec3 obbWorldHalfExtents( const glm::quat& p_rot, const glm::vec3& p_localHalf )
-        {
-            const glm::mat3 r = glm::mat3_cast( p_rot );
-            return glm::abs( r[ 0 ] ) * p_localHalf.x + glm::abs( r[ 1 ] ) * p_localHalf.y + glm::abs( r[ 2 ] ) * p_localHalf.z;
-        }
-
-        glm::vec3 scaledHalfExtents( const glm::vec3& p_localHalf, const glm::vec3& p_scale )
-        {
-            // Abs so mirrored scales still produce a positive volume.
-            return glm::abs( p_localHalf * p_scale );
-        }
-
-        float scaledRadius( float p_localRadius, const glm::vec3& p_scale )
-        {
-            const glm::vec3 a = glm::abs( p_scale );
-            return p_localRadius * std::max( { a.x, a.y, a.z } );
-        }
-
-        // Circular cross-section: ignore Y so non-uniform height does not inflate radius.
-        float scaledRadialRadius( float p_localRadius, const glm::vec3& p_scale )
-        {
-            const glm::vec3 a = glm::abs( p_scale );
-            return p_localRadius * std::max( a.x, a.z );
-        }
-
-        float scaledHalfHeight( float p_localHalfHeight, const glm::vec3& p_scale ) { return p_localHalfHeight * std::abs( p_scale.y ); }
-
-        float supportAlongNormal( const glm::mat3& p_r, const glm::vec3& p_half, const glm::vec3& p_normal )
-        {
-            return p_half.x * std::abs( glm::dot( p_r[ 0 ], p_normal ) ) + p_half.y * std::abs( glm::dot( p_r[ 1 ], p_normal ) ) +
-                   p_half.z * std::abs( glm::dot( p_r[ 2 ], p_normal ) );
-        }
-
-        // local +Y axis in world
-        glm::vec3 shaftAxis( const glm::quat& p_rot ) { return p_rot * glm::vec3( 0.0f, 1.0f, 0.0f ); }
-
-        void shaftEndpoints( const glm::vec3& p_center, const glm::quat& p_rot, float p_halfHeight, glm::vec3& p_a, glm::vec3& p_b )
-        {
-            const glm::vec3 axis = shaftAxis( p_rot );
-            p_a                  = p_center - axis * p_halfHeight;
-            p_b                  = p_center + axis * p_halfHeight;
-        }
-
-        float supportCapsule( const glm::quat& p_rot, float p_radius, float p_halfHeight, const glm::vec3& p_normal )
-        {
-            return p_halfHeight * std::abs( glm::dot( shaftAxis( p_rot ), p_normal ) ) + p_radius;
-        }
-
-        float supportCylinder( const glm::quat& p_rot, float p_radius, float p_halfHeight, const glm::vec3& p_normal )
-        {
-            const glm::vec3 axis  = shaftAxis( p_rot );
-            const float     nAxis = glm::dot( axis, p_normal );
-            const glm::vec3 nRad  = p_normal - axis * nAxis;
-            return p_halfHeight * std::abs( nAxis ) + p_radius * glm::length( nRad );
-        }
-
-        glm::vec3 closestPointOnSegment( const glm::vec3& p_a, const glm::vec3& p_b, const glm::vec3& p_p )
-        {
-            const glm::vec3 ab = p_b - p_a;
-            const float     t  = glm::dot( p_p - p_a, ab );
-            const float     d  = glm::dot( ab, ab );
-            if ( d <= g_kEpsilon ) return p_a;
-            return p_a + ab * std::clamp( t / d, 0.0f, 1.0f );
-        }
-
-        void closestPointsOnSegments( const glm::vec3& p_a0, const glm::vec3& p_a1, const glm::vec3& p_b0, const glm::vec3& p_b1, glm::vec3& p_pa,
-                                      glm::vec3& p_pb )
-        {
-            const glm::vec3 d1 = p_a1 - p_a0;
-            const glm::vec3 d2 = p_b1 - p_b0;
-            const glm::vec3 r  = p_a0 - p_b0;
-            const float     a  = glm::dot( d1, d1 );
-            const float     e  = glm::dot( d2, d2 );
-            const float     f  = glm::dot( d2, r );
-
-            float s = 0.0f;
-            float t = 0.0f;
-
-            if ( a <= g_kEpsilon && e <= g_kEpsilon )
-            {
-                p_pa = p_a0;
-                p_pb = p_b0;
-                return;
-            }
-            if ( a <= g_kEpsilon )
-            {
-                s = 0.0f;
-                t = std::clamp( f / e, 0.0f, 1.0f );
-            }
-            else
-            {
-                const float c = glm::dot( d1, r );
-                if ( e <= g_kEpsilon )
-                {
-                    t = 0.0f;
-                    s = std::clamp( -c / a, 0.0f, 1.0f );
-                }
-                else
-                {
-                    const float b     = glm::dot( d1, d2 );
-                    const float denom = a * e - b * b;
-                    s                 = denom > g_kEpsilon ? std::clamp( ( b * f - c * e ) / denom, 0.0f, 1.0f ) : 0.0f;
-                    t                 = ( b * s + f ) / e;
-                    if ( t < 0.0f )
-                    {
-                        t = 0.0f;
-                        s = std::clamp( -c / a, 0.0f, 1.0f );
-                    }
-                    else if ( t > 1.0f )
-                    {
-                        t = 1.0f;
-                        s = std::clamp( ( b - c ) / a, 0.0f, 1.0f );
-                    }
-                }
-            }
-            p_pa = p_a0 + d1 * s;
-            p_pb = p_b0 + d2 * t;
-        }
-
-        // Closest points between a segment and an OBB (segment vs AABB in box local space).
-        void closestPointsSegmentObb( const glm::vec3& p_a0, const glm::vec3& p_a1, const glm::vec3& p_boxCenter, const glm::quat& p_boxRot,
-                                      const glm::vec3& p_half, glm::vec3& p_onSeg, glm::vec3& p_onBox )
-        {
-            const glm::quat invR = glm::conjugate( glm::normalize( p_boxRot ) );
-            const glm::vec3 la   = invR * ( p_a0 - p_boxCenter );
-            const glm::vec3 lb   = invR * ( p_a1 - p_boxCenter );
-            const glm::vec3 d    = lb - la;
-
-            float bestT    = 0.0f;
-            float bestDist = std::numeric_limits<float>::infinity();
-
-            auto consider = [ & ]( float p_t )
-            {
-                p_t                     = std::clamp( p_t, 0.0f, 1.0f );
-                const glm::vec3 p       = la + d * p_t;
-                const glm::vec3 clamped = glm::clamp( p, -p_half, p_half );
-                const glm::vec3 delta   = p - clamped;
-                const float     distSq  = glm::dot( delta, delta );
-                if ( distSq < bestDist )
-                {
-                    bestDist = distSq;
-                    bestT    = p_t;
-                }
-            };
-
-            consider( 0.0f );
-            consider( 1.0f );
-
-            // Candidate t where the line crosses each AABB slab face.
-            for ( int axis = 0; axis < 3; ++axis )
-            {
-                if ( std::abs( d[ axis ] ) < g_kEpsilon ) continue;
-                consider( ( -p_half[ axis ] - la[ axis ] ) / d[ axis ] );
-                consider( ( p_half[ axis ] - la[ axis ] ) / d[ axis ] );
-            }
-
-            const glm::vec3 localSeg = la + d * bestT;
-            const glm::vec3 localBox = glm::clamp( localSeg, -p_half, p_half );
-            p_onSeg                  = p_boxCenter + p_boxRot * localSeg;
-            p_onBox                  = p_boxCenter + p_boxRot * localBox;
-        }
-
-        bool aabbOverlap( const glm::vec3& p_amin, const glm::vec3& p_amax, const glm::vec3& p_bmin, const glm::vec3& p_bmax )
-        {
-            return !( p_amax.x < p_bmin.x || p_amin.x > p_bmax.x || p_amax.y < p_bmin.y || p_amin.y > p_bmax.y || p_amax.z < p_bmin.z || p_amin.z > p_bmax.z );
-        }
-
-        // Sphere vs oriented box.  Normal points from box toward sphere (outward).
-        // p_half is already world-scaled local half-extents.
-        bool sphereVsObb( const glm::vec3& p_sphere, float p_radius, const glm::vec3& p_boxCenter, const glm::quat& p_boxRot, const glm::vec3& p_half,
-                          glm::vec3& p_normal, float& p_penetration )
-        {
-            const glm::quat invR    = glm::conjugate( glm::normalize( p_boxRot ) );
-            const glm::vec3 local   = invR * ( p_sphere - p_boxCenter );
-            const glm::vec3 closest = glm::clamp( local, -p_half, p_half );
-            const glm::vec3 delta   = local - closest;
-            const float     distSq  = glm::dot( delta, delta );
-
-            glm::vec3 localNormal{ 0.0f };
-
-            if ( distSq < g_kEpsilon )
-            {
-                const glm::vec3 toMin = local + p_half;
-                const glm::vec3 toMax = p_half - local;
-                const float     dx    = std::min( toMin.x, toMax.x );
-                const float     dy    = std::min( toMin.y, toMax.y );
-                const float     dz    = std::min( toMin.z, toMax.z );
-                if ( dx <= dy && dx <= dz )
-                {
-                    localNormal   = ( toMin.x < toMax.x ) ? glm::vec3( -1, 0, 0 ) : glm::vec3( 1, 0, 0 );
-                    p_penetration = p_radius + dx;
-                }
-                else if ( dy <= dz )
-                {
-                    localNormal   = ( toMin.y < toMax.y ) ? glm::vec3( 0, -1, 0 ) : glm::vec3( 0, 1, 0 );
-                    p_penetration = p_radius + dy;
-                }
-                else
-                {
-                    localNormal   = ( toMin.z < toMax.z ) ? glm::vec3( 0, 0, -1 ) : glm::vec3( 0, 0, 1 );
-                    p_penetration = p_radius + dz;
-                }
-            }
-            else if ( distSq < p_radius * p_radius )
-            {
-                const float dist = std::sqrt( distSq );
-                localNormal      = delta / dist;
-                p_penetration    = p_radius - dist;
-            }
-            else
-            {
-                return false;
-            }
-
-            p_normal = glm::normalize( p_boxRot * localNormal );
-            return p_penetration > 0.0f;
-        }
-
-        bool sphereVsSphere( const glm::vec3& p_a, float p_ra, const glm::vec3& p_b, float p_rb, glm::vec3& p_normal, float& p_penetration )
-        {
-            glm::vec3   delta  = p_a - p_b;
-            float       distSq = glm::dot( delta, delta );
-            const float rSum   = p_ra + p_rb;
-            if ( distSq >= rSum * rSum ) return false;
-
-            float dist = std::sqrt( std::max( distSq, g_kEpsilon ) );
-            p_normal   = delta / dist;
-            if ( distSq < g_kEpsilon ) p_normal = glm::vec3( 0, 1, 0 );
-            p_penetration = rSum - dist;
-            return p_penetration > 0.0f;
-        }
-
-        // OBB-OBB via SAT. Normal points from B toward A.
-        bool obbVsObb( const glm::vec3& p_cA, const glm::quat& p_rotA, const glm::vec3& p_halfA, const glm::vec3& p_cB, const glm::quat& p_rotB,
-                       const glm::vec3& p_halfB, glm::vec3& p_normal, float& p_penetration )
-        {
-            const glm::mat3 ra = glm::mat3_cast( glm::normalize( p_rotA ) );
-            const glm::mat3 rb = glm::mat3_cast( glm::normalize( p_rotB ) );
-
-            glm::vec3 axis[ 15 ];
-            axis[ 0 ] = ra[ 0 ];
-            axis[ 1 ] = ra[ 1 ];
-            axis[ 2 ] = ra[ 2 ];
-            axis[ 3 ] = rb[ 0 ];
-            axis[ 4 ] = rb[ 1 ];
-            axis[ 5 ] = rb[ 2 ];
-            int nAxes = 6;
-            for ( int i = 0; i < 3; ++i )
-            {
-                for ( int j = 0; j < 3; ++j )
-                {
-                    const glm::vec3 cross = glm::cross( ra[ i ], rb[ j ] );
-                    const float     lenSq = glm::dot( cross, cross );
-                    if ( lenSq > g_kEpsilon ) axis[ nAxes++ ] = cross / std::sqrt( lenSq );
-                }
-            }
-
-            const glm::vec3 t = p_cA - p_cB;
-
-            float     minPen = std::numeric_limits<float>::infinity();
-            glm::vec3 bestAxis{ 0.0f, 1.0f, 0.0f };
-
-            for ( int i = 0; i < nAxes; ++i )
-            {
-                glm::vec3   a   = axis[ i ];
-                const float len = glm::length( a );
-                if ( len < g_kEpsilon ) continue;
-                a /= len;
-
-                const float dist = std::abs( glm::dot( t, a ) );
-                const float raP  = supportAlongNormal( ra, p_halfA, a );
-                const float rbP  = supportAlongNormal( rb, p_halfB, a );
-                const float pen  = raP + rbP - dist;
-                if ( pen <= 0.0f ) return false;
-                if ( pen < minPen )
-                {
-                    minPen   = pen;
-                    bestAxis = a;
-                }
-            }
-
-            if ( glm::dot( t, bestAxis ) < 0.0f ) bestAxis = -bestAxis;
-            p_normal      = bestAxis;
-            p_penetration = minPen;
-            return minPen > 0.0f && minPen < std::numeric_limits<float>::infinity();
-        }
-
-        // Capsule / cylinder narrowphase. Contact normals point B -> A (same as sphere/box).
-        bool capsuleVsSphere( const glm::vec3& p_capCenter, const glm::quat& p_capRot, float p_capRadius, float p_capHalfHeight, const glm::vec3& p_sphere,
-                              float p_sphereRadius, glm::vec3& p_normal, float& p_penetration )
-        {
-            glm::vec3 a, b;
-            shaftEndpoints( p_capCenter, p_capRot, p_capHalfHeight, a, b );
-            return sphereVsSphere( closestPointOnSegment( a, b, p_sphere ), p_capRadius, p_sphere, p_sphereRadius, p_normal, p_penetration );
-        }
-
-        bool capsuleVsCapsule( const glm::vec3& p_cA, const glm::quat& p_rotA, float p_rA, float p_hA, const glm::vec3& p_cB, const glm::quat& p_rotB,
-                               float p_rB, float p_hB, glm::vec3& p_normal, float& p_penetration )
-        {
-            glm::vec3 a0, a1, b0, b1;
-            shaftEndpoints( p_cA, p_rotA, p_hA, a0, a1 );
-            shaftEndpoints( p_cB, p_rotB, p_hB, b0, b1 );
-            glm::vec3 pa, pb;
-            closestPointsOnSegments( a0, a1, b0, b1, pa, pb );
-            return sphereVsSphere( pa, p_rA, pb, p_rB, p_normal, p_penetration );
-        }
-
-        bool capsuleVsObb( const glm::vec3& p_capCenter, const glm::quat& p_capRot, float p_capRadius, float p_capHalfHeight, const glm::vec3& p_boxCenter,
-                           const glm::quat& p_boxRot, const glm::vec3& p_half, glm::vec3& p_normal, float& p_penetration )
-        {
-            glm::vec3 a0, a1;
-            shaftEndpoints( p_capCenter, p_capRot, p_capHalfHeight, a0, a1 );
-            glm::vec3 onSeg, onBox;
-            closestPointsSegmentObb( a0, a1, p_boxCenter, p_boxRot, p_half, onSeg, onBox );
-            ( void ) onBox;
-            return sphereVsObb( onSeg, p_capRadius, p_boxCenter, p_boxRot, p_half, p_normal, p_penetration );
-        }
-
-        bool cylinderVsSphere( const glm::vec3& p_cylCenter, const glm::quat& p_cylRot, float p_cylRadius, float p_cylHalfHeight, const glm::vec3& p_sphere,
-                               float p_sphereRadius, glm::vec3& p_normal, float& p_penetration )
-        {
-            const glm::vec3 local  = glm::conjugate( p_cylRot ) * ( p_sphere - p_cylCenter );
-            const float     radLen = std::sqrt( local.x * local.x + local.z * local.z );
-            const bool      inside = ( radLen <= p_cylRadius + g_kEpsilon ) && ( std::abs( local.y ) <= p_cylHalfHeight + g_kEpsilon );
-
-            if ( inside )
-            {
-                const float sidePen = p_cylRadius - radLen;
-                const float capPen  = p_cylHalfHeight - std::abs( local.y );
-                glm::vec3   localN{ 0.0f };
-                if ( sidePen <= capPen )
-                {
-                    localN        = radLen < g_kEpsilon ? glm::vec3( -1.0f, 0.0f, 0.0f ) : glm::vec3( -local.x / radLen, 0.0f, -local.z / radLen );
-                    p_penetration = p_sphereRadius + sidePen;
-                }
-                else
-                {
-                    localN        = { 0.0f, local.y >= 0.0f ? -1.0f : 1.0f, 0.0f };
-                    p_penetration = p_sphereRadius + capPen;
-                }
-                p_normal = glm::normalize( p_cylRot * localN );
-                return p_penetration > 0.0f;
-            }
-
-            glm::vec3 closestLocal = local;
-            if ( radLen > p_cylRadius )
-            {
-                const float inv = p_cylRadius / std::max( radLen, g_kEpsilon );
-                closestLocal.x *= inv;
-                closestLocal.z *= inv;
-            }
-            closestLocal.y = std::clamp( local.y, -p_cylHalfHeight, p_cylHalfHeight );
-            return sphereVsSphere( p_cylCenter + p_cylRot * closestLocal, 0.0f, p_sphere, p_sphereRadius, p_normal, p_penetration );
-        }
-
-        bool cylinderVsCapsule( const glm::vec3& p_cylCenter, const glm::quat& p_cylRot, float p_cylRadius, float p_cylHalfHeight, const glm::vec3& p_capCenter,
-                                const glm::quat& p_capRot, float p_capRadius, float p_capHalfHeight, glm::vec3& p_normal, float& p_penetration )
-        {
-            glm::vec3 c0, c1, a0, a1;
-            shaftEndpoints( p_capCenter, p_capRot, p_capHalfHeight, c0, c1 );
-            shaftEndpoints( p_cylCenter, p_cylRot, p_cylHalfHeight, a0, a1 );
-            glm::vec3 pa, pb;
-            closestPointsOnSegments( a0, a1, c0, c1, pa, pb );
-            ( void ) pa;
-            return cylinderVsSphere( p_cylCenter, p_cylRot, p_cylRadius, p_cylHalfHeight, pb, p_capRadius, p_normal, p_penetration );
-        }
-
-        bool cylinderVsCylinder( const glm::vec3& p_cA, const glm::quat& p_rotA, float p_rA, float p_hA, const glm::vec3& p_cB, const glm::quat& p_rotB,
-                                 float p_rB, float p_hB, glm::vec3& p_normal, float& p_penetration )
-        {
-            glm::vec3 a0, a1, b0, b1;
-            shaftEndpoints( p_cA, p_rotA, p_hA, a0, a1 );
-            shaftEndpoints( p_cB, p_rotB, p_hB, b0, b1 );
-            glm::vec3 pa, pb;
-            closestPointsOnSegments( a0, a1, b0, b1, pa, pb );
-
-            const float     rSum    = p_rA + p_rB;
-            const glm::vec3 axisA   = shaftAxis( p_rotA );
-            const glm::vec3 axisB   = shaftAxis( p_rotB );
-            const float     eps2    = g_kEpsilon * g_kEpsilon;
-            auto            len2    = []( const glm::vec3& p_v ) { return glm::dot( p_v, p_v ); };
-            const bool      paAtEnd = len2( pa - a0 ) < eps2 || len2( pa - a1 ) < eps2;
-            const bool      pbAtEnd = len2( pb - b0 ) < eps2 || len2( pb - b1 ) < eps2;
-
-            if ( paAtEnd && pbAtEnd && std::abs( glm::dot( axisA, axisB ) ) > 0.9f )
-            {
-                const float sep = glm::dot( p_cA - p_cB, axisA );
-                const float pen = ( p_hA + p_hB ) - std::abs( sep );
-                if ( pen <= 0.0f ) return false;
-                const glm::vec3 radial = ( p_cA - p_cB ) - axisA * sep;
-                if ( len2( radial ) > rSum * rSum ) return false;
-                p_normal      = sep >= 0.0f ? axisA : -axisA;
-                p_penetration = pen;
-                return true;
-            }
-
-            return sphereVsSphere( pa, p_rA, pb, p_rB, p_normal, p_penetration );
-        }
-
-        bool cylinderVsObb( const glm::vec3& p_cylCenter, const glm::quat& p_cylRot, float p_cylRadius, float p_cylHalfHeight, const glm::vec3& p_boxCenter,
-                            const glm::quat& p_boxRot, const glm::vec3& p_half, glm::vec3& p_normal, float& p_penetration )
-        {
-            glm::vec3 a0, a1;
-            shaftEndpoints( p_cylCenter, p_cylRot, p_cylHalfHeight, a0, a1 );
-            glm::vec3 onSeg, onBox;
-            closestPointsSegmentObb( a0, a1, p_boxCenter, p_boxRot, p_half, onSeg, onBox );
-
-            const glm::vec3 axis     = shaftAxis( p_cylRot );
-            const glm::vec3 delta    = onBox - onSeg;
-            const glm::vec3 radial   = delta - axis * glm::dot( delta, axis );
-            const float     radLenSq = glm::dot( radial, radial );
-            const float     eps2     = g_kEpsilon * g_kEpsilon;
-            const bool      atEnd    = glm::dot( onSeg - a0, onSeg - a0 ) < eps2 || glm::dot( onSeg - a1, onSeg - a1 ) < eps2;
-            const float     rLimit   = p_cylRadius + g_kEpsilon;
-
-            if ( atEnd && radLenSq <= rLimit * rLimit )
-            {
-                const float endSign   = glm::dot( onSeg - p_cylCenter, axis ) >= 0.0f ? 1.0f : -1.0f;
-                const float planeDist = glm::dot( onBox - p_cylCenter, axis ) * endSign - p_cylHalfHeight;
-                if ( planeDist >= 0.0f ) return sphereVsObb( onSeg, p_cylRadius, p_boxCenter, p_boxRot, p_half, p_normal, p_penetration );
-                p_normal      = -endSign * axis;
-                p_penetration = -planeDist;
-                return p_penetration > 0.0f;
-            }
-
-            return sphereVsObb( onSeg, p_cylRadius, p_boxCenter, p_boxRot, p_half, p_normal, p_penetration );
-        }
-
         bool quatMeaningfullyDifferent( const glm::quat& p_a, const glm::quat& p_b ) { return ( 1.0f - std::abs( glm::dot( p_a, p_b ) ) ) > 1e-6f; }
+
+        std::optional<TShapeRayHit> rayVsCollider( const TRay& p_ray, float p_maxT, const glm::vec3& p_center, const glm::quat& p_rot, const glm::vec3& p_scale,
+                                                   const TColliderComponent& p_col )
+        {
+            switch ( p_col.m_shape )
+            {
+                case TColliderShape::Sphere:
+                    return raySphere( p_ray, p_center, scaledRadius( p_col.m_radius, p_scale ), p_maxT );
+                case TColliderShape::Box:
+                    return rayObb( p_ray, p_center, p_rot, scaledHalfExtents( p_col.m_halfExtents, p_scale ), p_maxT );
+                case TColliderShape::Capsule:
+                    return rayCapsule( p_ray, p_center, p_rot, scaledRadialRadius( p_col.m_radius, p_scale ), scaledHalfHeight( p_col.m_halfHeight, p_scale ),
+                                       p_maxT );
+                case TColliderShape::Cylinder:
+                    return rayCylinder( p_ray, p_center, p_rot, scaledRadialRadius( p_col.m_radius, p_scale ), scaledHalfHeight( p_col.m_halfHeight, p_scale ),
+                                        p_maxT );
+            }
+            return std::nullopt;
+        }
     }  // namespace
 
     bool TPhysicsSystem::matches( const TComponent& p_component ) const
@@ -529,9 +131,12 @@ namespace Tomos
                 auto it = m_colliders.find( col );
                 if ( it != m_colliders.end() )
                 {
-                    it->second.m_body      = body;
-                    it->second.m_bodyEntry = &entry;
-                    m_staticDirty          = true;
+                    TColliderEntry& ce = it->second;
+                    ce.m_body          = body;
+                    ce.m_bodyEntry     = &entry;
+                    if ( ce.m_staticVersion != 0 ) m_staticDirty = true;
+                    ce.m_staticVersion = 0;
+                    m_moversDirty      = true;
                 }
             }
             for ( auto& sEntry : std::views::values( m_springs ) )
@@ -545,7 +150,7 @@ namespace Tomos
         {
             TColliderEntry& ce = m_colliders[ col ];
             ce                 = TColliderEntry{ .m_node = &p_node, .m_collider = col, .m_body = bodyOn( &p_node ) };
-            m_staticDirty      = true;
+            m_moversDirty      = true;
             if ( ce.m_body != nullptr )
             {
                 auto it = m_bodies.find( ce.m_body );
@@ -579,7 +184,7 @@ namespace Tomos
                 {
                     it->second.m_body      = nullptr;
                     it->second.m_bodyEntry = nullptr;
-                    m_staticDirty          = true;
+                    m_moversDirty          = true;
                 }
             }
             for ( auto& sEntry : std::views::values( m_springs ) )
@@ -597,23 +202,55 @@ namespace Tomos
         }
         if ( auto* col = dynamic_cast<TColliderComponent*>( &p_component ) )
         {
-            for ( auto it = m_activeOverlaps.begin(); it != m_activeOverlaps.end(); )
-            {
-                if ( it->m_a == col || it->m_b == col )
-                {
-                    // Emit Exit while both collider entries are still registered.
-                    auto aIt = m_colliders.find( it->m_a );
-                    auto bIt = m_colliders.find( it->m_b );
-                    if ( aIt != m_colliders.end() && bIt != m_colliders.end() )
-                        emitOverlap( *aIt->second.m_collider, *aIt->second.m_node, *bIt->second.m_collider, *bIt->second.m_node, TOverlapPhase::Exit );
-                    it = m_activeOverlaps.erase( it );
-                }
-                else
-                    ++it;
-            }
-            m_colliders.erase( col );
-            m_staticDirty = true;
+            const auto it = m_colliders.find( col );
+            if ( it == m_colliders.end() ) return;
+            if ( it->second.m_pairCount > 0 ) exitPairsOf( col );
+            const auto self = m_colliders.find( col );
+            if ( self == m_colliders.end() ) return;
+            if ( self->second.m_staticVersion != 0 ) m_staticDirty = true;
+            m_moversDirty = true;
+            m_colliders.erase( self );
         }
+    }
+
+    void TPhysicsSystem::exitPairsOf( const TColliderComponent* p_col )
+    {
+        auto run = [ & ]( auto& p_exits )
+        {
+            for ( auto it = m_pairs.begin(); it != m_pairs.end(); )
+            {
+                if ( it->first.m_a != p_col && it->first.m_b != p_col )
+                {
+                    ++it;
+                    continue;
+                }
+                const auto aIt = m_colliders.find( it->first.m_a );
+                const auto bIt = m_colliders.find( it->first.m_b );
+                if ( aIt != m_colliders.end() && bIt != m_colliders.end() )
+                {
+                    --aIt->second.m_pairCount;
+                    --bIt->second.m_pairCount;
+                    p_exits.push_back( TPairEvent{ .m_a       = aIt->second.m_collider,
+                                                   .m_nodeA   = aIt->second.m_node,
+                                                   .m_b       = bIt->second.m_collider,
+                                                   .m_nodeB   = bIt->second.m_node,
+                                                   .m_phase   = TCollisionPhase::Exit,
+                                                   .m_contact = it->second.m_contact } );
+                }
+                it = m_pairs.erase( it );
+            }
+            for ( const TPairEvent& e : p_exits )
+                if ( m_colliders.contains( e.m_a ) && m_colliders.contains( e.m_b ) ) emitCollision( e );
+        };
+
+        if ( TFrameAllocator* fa = TFrameAllocator::current() )
+        {
+            TArenaVector<TPairEvent> exits( TArenaAllocator<TPairEvent>( fa->arena() ) );
+            run( exits );
+            return;
+        }
+        std::vector<TPairEvent> exits;
+        run( exits );
     }
 
     void TPhysicsSystem::refreshInertia( TBodyEntry& p_entry, const TWorldPose& p_pose )
@@ -744,13 +381,21 @@ namespace Tomos
         const float frameTime = std::min( p_dt, g_kMaxFrame );
         m_accumulator += frameTime;
 
-        const float stepDt      = fixedDt();
-        m_lastStepCount         = 0;
-        m_lastTriggerEventCount = 0;
+        for ( auto& entry : std::views::values( m_bodies ) )
+        {
+            entry.m_frameForce  = entry.m_body->m_force;
+            entry.m_frameTorque = entry.m_body->m_torque;
+        }
+
+        const float stepDt        = fixedDt();
+        m_lastStepCount           = 0;
+        m_lastCollisionEventCount = 0;
         while ( m_accumulator >= stepDt && m_lastStepCount < g_kMaxSteps )
         {
             for ( auto& entry : std::views::values( m_bodies ) )
             {
+                entry.m_body->m_force  = entry.m_frameForce;
+                entry.m_body->m_torque = entry.m_frameTorque;
                 if ( entry.m_body->isDynamic() )
                 {
                     entry.m_previousPosition    = entry.m_position;
@@ -758,10 +403,13 @@ namespace Tomos
                 }
             }
 
+            if ( m_ecs != nullptr ) m_ecs->fixedUpdate( stepDt );
             step( stepDt );
             m_accumulator -= stepDt;
             ++m_lastStepCount;
         }
+
+        for ( auto& entry : std::views::values( m_bodies ) ) entry.m_body->clearForces();
 
         m_alpha = m_accumulator / stepDt;
         writeTransforms();
@@ -862,11 +510,7 @@ namespace Tomos
         for ( auto& entry : std::views::values( m_bodies ) )
         {
             TRigidBodyComponent& body = *entry.m_body;
-            if ( !body.isDynamic() )
-            {
-                body.clearForces();
-                continue;
-            }
+            if ( !body.isDynamic() ) continue;
 
             glm::vec3 force = body.m_force;
             if ( body.m_useGravity ) force += m_gravity * body.m_mass * body.m_gravityScale;
@@ -885,8 +529,6 @@ namespace Tomos
 
             const glm::quat spin = 0.5f * glm::quat( 0.0f, body.m_angularVelocity.x, body.m_angularVelocity.y, body.m_angularVelocity.z ) * entry.m_orientation;
             entry.m_orientation  = glm::normalize( entry.m_orientation + spin * p_dt );
-
-            body.clearForces();
         }
     }
 
@@ -902,10 +544,10 @@ namespace Tomos
         return p_node->findComponent<TRigidBodyComponent>();
     }
 
-    TPhysicsSystem::TOverlapKey TPhysicsSystem::makeOverlapKey( TColliderComponent* p_a, TColliderComponent* p_b )
+    TPhysicsSystem::TPairKey TPhysicsSystem::makePairKey( TColliderComponent* p_a, TColliderComponent* p_b )
     {
         if ( p_a > p_b ) std::swap( p_a, p_b );
-        return TOverlapKey{ p_a, p_b };
+        return TPairKey{ .m_a = p_a, .m_b = p_b };
     }
 
     TPhysicsSystem::TWorldPose TPhysicsSystem::worldPose( const TSceneNode& p_node )
@@ -1146,61 +788,123 @@ namespace Tomos
         p_b.m_position -= contact.m_normal * ( contact.m_penetration * shareB );
     }
 
-    void TPhysicsSystem::emitOverlap( TColliderComponent& p_a, TSceneNode& p_nodeA, TColliderComponent& p_b, TSceneNode& p_nodeB, TOverlapPhase p_phase )
+    TCollisionListenerId TPhysicsSystem::addCollisionListener( TCollisionListener p_listener )
     {
-        ++m_lastTriggerEventCount;
-        if ( !p_a.m_onOverlap && !p_b.m_onOverlap && !m_overlapListener ) return;
-
-        // Capture identities + copy callbacks before invoke - a callback may destroy either side.
-        TColliderComponent* const a        = &p_a;
-        TColliderComponent* const b        = &p_b;
-        TSceneNode* const         nodeA    = &p_nodeA;
-        TSceneNode* const         nodeB    = &p_nodeB;
-        const TOverlapCallback    cbA      = p_a.m_onOverlap;
-        const TOverlapCallback    cbB      = p_b.m_onOverlap;
-        const TOverlapListener    listener = m_overlapListener;
-
-        if ( cbA ) cbA( *nodeA, *nodeB, p_phase );
-        if ( !m_colliders.contains( a ) || !m_colliders.contains( b ) ) return;
-        if ( cbB ) cbB( *nodeB, *nodeA, p_phase );
-        if ( !m_colliders.contains( a ) || !m_colliders.contains( b ) ) return;
-        if ( listener ) listener( *nodeA, *nodeB, p_phase );
+        const auto id = TCollisionListenerId{ m_nextListenerId++ };
+        m_listeners.push_back( { .m_id = id, .m_fn = std::move( p_listener ) } );
+        return id;
     }
 
-    void TPhysicsSystem::finishOverlapFrame()
+    void TPhysicsSystem::removeCollisionListener( TCollisionListenerId p_id )
     {
-        // Snapshot events, commit active set (swap - no heap copy), then dispatch.
-        // Member scratches (not frame arena): physics can run multiple fixed steps per frame.
-        m_scratchOverlapEvents.clear();
-        m_scratchOverlapEvents.reserve( m_activeOverlaps.size() + m_scratchOverlaps.size() );
-
-        for ( const TOverlapKey& key : m_activeOverlaps )
+        const auto it = std::ranges::find( m_listeners, p_id, &TListenerEntry::m_id );
+        if ( it == m_listeners.end() ) return;
+        if ( m_dispatchDepth == 0 )
         {
-            if ( m_scratchOverlaps.contains( key ) ) continue;
-            auto aIt = m_colliders.find( key.m_a );
-            auto bIt = m_colliders.find( key.m_b );
-            if ( aIt == m_colliders.end() || bIt == m_colliders.end() ) continue;
-            m_scratchOverlapEvents.push_back( { aIt->second.m_collider, aIt->second.m_node, bIt->second.m_collider, bIt->second.m_node, TOverlapPhase::Exit } );
+            m_listeners.erase( it );
+            return;
+        }
+        it->m_id         = TCollisionListenerId{};
+        m_listenersDirty = true;
+    }
+
+    void TPhysicsSystem::emitCollision( const TPairEvent& p_event )
+    {
+        ++m_lastCollisionEventCount;
+        TColliderComponent* const a = p_event.m_a;
+        TColliderComponent* const b = p_event.m_b;
+        if ( !a->m_onCollision && !b->m_onCollision && m_listeners.empty() ) return;
+
+        const TPairContact&   c = p_event.m_contact;
+        const TCollisionEvent forA{ .m_self    = *p_event.m_nodeA,
+                                    .m_other   = *p_event.m_nodeB,
+                                    .m_phase   = p_event.m_phase,
+                                    .m_trigger = c.m_trigger,
+                                    .m_normal  = c.m_normal,
+                                    .m_point   = c.m_point };
+        const TCollisionEvent forB{ .m_self    = *p_event.m_nodeB,
+                                    .m_other   = *p_event.m_nodeA,
+                                    .m_phase   = p_event.m_phase,
+                                    .m_trigger = c.m_trigger,
+                                    .m_normal  = -c.m_normal,
+                                    .m_point   = c.m_point };
+
+        auto alive = [ & ] { return m_colliders.contains( a ) && m_colliders.contains( b ); };
+
+        if ( a->m_onCollision )
+        {
+            const TCollisionCallback callback = a->m_onCollision;
+            callback( forA );
+            if ( !alive() ) return;
+        }
+        if ( b->m_onCollision )
+        {
+            const TCollisionCallback callback = b->m_onCollision;
+            callback( forB );
         }
 
-        for ( const TOverlapKey& key : m_scratchOverlaps )
+        ++m_dispatchDepth;
+        const size_t count = m_listeners.size();
+        for ( size_t i = 0; i < count && alive(); ++i )
+            if ( m_listeners[ i ].m_id != TCollisionListenerId{} ) m_listeners[ i ].m_fn( forA );
+        if ( --m_dispatchDepth == 0 && m_listenersDirty )
         {
-            auto aIt = m_colliders.find( key.m_a );
-            auto bIt = m_colliders.find( key.m_b );
-            if ( aIt == m_colliders.end() || bIt == m_colliders.end() ) continue;
+            std::erase_if( m_listeners, []( const TListenerEntry& p_e ) { return p_e.m_id == TCollisionListenerId{}; } );
+            m_listenersDirty = false;
+        }
+    }
 
-            const TOverlapPhase phase = m_activeOverlaps.contains( key ) ? TOverlapPhase::Stay : TOverlapPhase::Enter;
-            m_scratchOverlapEvents.push_back( { aIt->second.m_collider, aIt->second.m_node, bIt->second.m_collider, bIt->second.m_node, phase } );
+    void TPhysicsSystem::notePair( TColliderEntry& p_a, TColliderEntry& p_b, const glm::vec3& p_normalTowardA, const glm::vec3& p_point, bool p_trigger )
+    {
+        const TPairKey     key = makePairKey( p_a.m_collider, p_b.m_collider );
+        const TPairContact contact{ .m_normal = key.m_a == p_a.m_collider ? p_normalTowardA : -p_normalTowardA, .m_point = p_point, .m_trigger = p_trigger };
+
+        const auto [ it, entered ] = m_pairs.try_emplace( key );
+        it->second                 = TPairState{ .m_contact = contact, .m_stamp = m_stepStamp };
+        if ( entered )
+        {
+            ++p_a.m_pairCount;
+            ++p_b.m_pairCount;
         }
 
-        m_activeOverlaps.swap( m_scratchOverlaps );
-        m_scratchOverlaps.clear();
+        const bool aFirst = key.m_a == p_a.m_collider;
+        m_stepEvents.push_back( TPairEvent{ .m_a       = key.m_a,
+                                            .m_nodeA   = aFirst ? p_a.m_node : p_b.m_node,
+                                            .m_b       = key.m_b,
+                                            .m_nodeB   = aFirst ? p_b.m_node : p_a.m_node,
+                                            .m_phase   = entered ? TCollisionPhase::Enter : TCollisionPhase::Stay,
+                                            .m_contact = contact } );
+    }
 
-        for ( const TOverlapEvent& e : m_scratchOverlapEvents )
+    void TPhysicsSystem::finishPairStep()
+    {
+        m_exitEvents.clear();
+        for ( auto it = m_pairs.begin(); it != m_pairs.end(); )
         {
-            if ( !m_colliders.contains( e.m_a ) || !m_colliders.contains( e.m_b ) ) continue;
-            emitOverlap( *e.m_a, *e.m_nodeA, *e.m_b, *e.m_nodeB, e.m_phase );
+            if ( it->second.m_stamp == m_stepStamp )
+            {
+                ++it;
+                continue;
+            }
+            const auto aIt = m_colliders.find( it->first.m_a );
+            const auto bIt = m_colliders.find( it->first.m_b );
+            if ( aIt != m_colliders.end() && bIt != m_colliders.end() )
+            {
+                --aIt->second.m_pairCount;
+                --bIt->second.m_pairCount;
+                m_exitEvents.push_back( TPairEvent{ .m_a       = aIt->second.m_collider,
+                                                    .m_nodeA   = aIt->second.m_node,
+                                                    .m_b       = bIt->second.m_collider,
+                                                    .m_nodeB   = bIt->second.m_node,
+                                                    .m_phase   = TCollisionPhase::Exit,
+                                                    .m_contact = it->second.m_contact } );
+            }
+            it = m_pairs.erase( it );
         }
+
+        for ( const std::vector<TPairEvent>* events : { &m_exitEvents, &m_stepEvents } )
+            for ( const TPairEvent& e : *events )
+                if ( m_colliders.contains( e.m_a ) && m_colliders.contains( e.m_b ) ) emitCollision( e );
     }
 
     void TPhysicsSystem::refreshStaticCache( TColliderEntry& p_entry )
@@ -1221,6 +925,8 @@ namespace Tomos
     {
         TOMOS_HEAP_PROBE( "physics.collideAndResolve" );
         m_lastContactCount = 0;
+        ++m_stepStamp;
+        m_stepEvents.clear();
 
         struct TCollCached
         {
@@ -1253,72 +959,30 @@ namespace Tomos
                 continue;
             }
 
-            TCollCached c{};
-            c.m_entry  = &entry;
-            c.m_static = entry.m_body == nullptr;
+            const bool isStatic  = entry.m_body == nullptr;
+            const bool isDynamic = !isStatic && entry.m_body->isDynamic();
+            if ( isDynamic && entry.m_bodyEntry == nullptr ) continue;
 
-            if ( c.m_static )
-            {
-                c.m_pose = entry.m_staticPose;
-                c.m_box  = entry.m_staticBox;
-            }
-            else if ( entry.m_body->isDynamic() )
-            {
-                if ( entry.m_bodyEntry == nullptr ) continue;
-                c.m_bodyEntry       = entry.m_bodyEntry;
-                c.m_dynamic         = true;
-                c.m_pose.m_center   = entry.m_bodyEntry->m_position;
-                c.m_pose.m_rotation = entry.m_bodyEntry->m_orientation;
-                c.m_pose.m_scale    = entry.m_bodyEntry->m_scale;
-                c.m_box             = worldAabb( c.m_pose, *entry.m_collider );
-            }
-            else
-            {
-                c.m_pose = worldPose( *entry.m_node );
-                c.m_box  = worldAabb( c.m_pose, *entry.m_collider );
-            }
+            TCollCached c{ .m_entry     = &entry,
+                           .m_bodyEntry = isDynamic ? entry.m_bodyEntry : nullptr,
+                           .m_pose      = queryPose( entry ),
+                           .m_dynamic   = isDynamic,
+                           .m_static    = isStatic };
+            c.m_box = isStatic ? entry.m_staticBox : worldAabb( c.m_pose, *entry.m_collider );
 
             entry.m_stepIndex = static_cast<int>( colliders.size() );
             colliders.push_back( c );
         }
 
         const float cellSize = std::max( m_broadphaseCellSize, 0.1f );
-        auto cellKey   = []( int p_x, int p_y, int p_z ) -> uint64_t
-        {
-            const auto ux = static_cast<uint32_t>( p_x );
-            const auto uy = static_cast<uint32_t>( p_y );
-            const auto uz = static_cast<uint32_t>( p_z );
-            return ( static_cast<uint64_t>( ux ) * 73856093ull ) ^ ( static_cast<uint64_t>( uy ) * 19349663ull ) ^
-                   ( static_cast<uint64_t>( uz ) * 83492791ull );
-        };
-        auto packPair = []( int p_a, int p_b ) -> uint64_t
+        auto        packPair = []( int p_a, int p_b ) -> uint64_t
         {
             if ( p_a > p_b ) std::swap( p_a, p_b );
             return ( static_cast<uint64_t>( static_cast<uint32_t>( p_a ) ) << 32 ) | static_cast<uint32_t>( p_b );
         };
 
-        const int maxCellRefs = std::max( m_maxBroadphaseCellRefs, 1 );
-
-        // Static grid: rebuilt only when a static collider is added, removed, moved or resized.
-        if ( m_staticDirty )
-        {
-            m_staticDirty = false;
-            m_staticGrid.clear();
-            m_staticOversized.clear();
-            for ( const TCollCached& c : colliders )
-            {
-                if ( !c.m_static ) continue;
-                const TCellRange r = cellRange( c.m_box, g_kStaticCellSize );
-                if ( r.count() <= 0 ) continue;
-                if ( r.count() > maxCellRefs )
-                {
-                    m_staticOversized.push_back( c.m_entry );
-                    continue;
-                }
-                r.forEach( [ & ]( int x, int y, int z ) { m_staticGrid[ cellKey( x, y, z ) ].push_back( c.m_entry ); } );
-            }
-        }
-
+        const int cellRefCap = maxCellRefs();
+        ensureBroadphase();
 
         TArenaVector<TCellRef> cellRefs{ TArenaAllocator<TCellRef>( arena ) };
         cellRefs.reserve( colliders.size() * 4 );
@@ -1331,7 +995,7 @@ namespace Tomos
             if ( colliders[ static_cast<size_t>( i ) ].m_static ) continue;  // in the cached static grid
             const TCellRange r = cellRange( colliders[ static_cast<size_t>( i ) ].m_box, cellSize );
             if ( r.count() <= 0 ) continue;
-            if ( r.count() > maxCellRefs )
+            if ( r.count() > cellRefCap )
             {
                 oversized.push_back( i );
                 continue;
@@ -1366,7 +1030,7 @@ namespace Tomos
             const TCollCached& c = colliders[ static_cast<size_t>( i ) ];
             if ( c.m_static ) continue;
             const TCellRange r = cellRange( c.m_box, g_kStaticCellSize );
-            if ( r.count() <= maxCellRefs )
+            if ( r.count() <= cellRefCap )
             {
                 r.forEach(
                         [ & ]( int x, int y, int z )
@@ -1396,8 +1060,6 @@ namespace Tomos
         std::sort( pairs.begin(), pairs.end() );
         pairs.erase( std::unique( pairs.begin(), pairs.end() ), pairs.end() );
 
-        m_scratchOverlaps.clear();
-
         for ( uint64_t packed : pairs )
         {
             const int    i = static_cast<int>( packed >> 32 );
@@ -1417,11 +1079,9 @@ namespace Tomos
                 continue;
 
             const bool triggerPair = colA.m_isTrigger || colB.m_isTrigger;
-            if ( triggerPair )
-            {
-                m_scratchOverlaps.insert( makeOverlapKey( &colA, &colB ) );
-                continue;
-            }
+            if ( triggerPair || colA.m_reportContacts || colB.m_reportContacts )
+                notePair( *a.m_entry, *b.m_entry, contact.m_normal, contact.m_point, triggerPair );
+            if ( triggerPair ) continue;
 
             if ( a.m_dynamic && b.m_dynamic )
             {
@@ -1452,7 +1112,158 @@ namespace Tomos
             }
         }
 
-        finishOverlapFrame();
+        finishPairStep();
+    }
+
+    void TPhysicsSystem::ensureBroadphase() const
+    {
+        if ( m_moversDirty )
+        {
+            m_movers.clear();
+            for ( const TColliderEntry& entry : std::views::values( m_colliders ) )
+                if ( entry.m_body != nullptr ) m_movers.push_back( &entry );
+            m_moversDirty = false;
+        }
+
+        if ( !m_staticDirty ) return;
+        for ( auto& cell : std::views::values( m_staticGrid ) ) cell.clear();
+        m_staticOversized.clear();
+        m_staticBounds = { glm::vec3( std::numeric_limits<float>::max() ), glm::vec3( std::numeric_limits<float>::lowest() ) };
+
+        const int cellRefCap = maxCellRefs();
+        for ( const TColliderEntry& entry : std::views::values( m_colliders ) )
+        {
+            if ( entry.m_body != nullptr || entry.m_staticVersion == 0 || !entry.m_collider->m_enabled ) continue;
+            const TCellRange r = cellRange( entry.m_staticBox, g_kStaticCellSize );
+            if ( r.count() <= 0 ) continue;
+            if ( r.count() > cellRefCap )
+            {
+                m_staticOversized.push_back( &entry );
+                continue;
+            }
+            r.forEach( [ & ]( int p_x, int p_y, int p_z ) { m_staticGrid[ cellKey( p_x, p_y, p_z ) ].push_back( &entry ); } );
+            m_staticBounds.m_min = glm::min( m_staticBounds.m_min, entry.m_staticBox.m_min );
+            m_staticBounds.m_max = glm::max( m_staticBounds.m_max, entry.m_staticBox.m_max );
+        }
+        m_staticDirty = false;
+    }
+
+    TPhysicsSystem::TWorldPose TPhysicsSystem::queryPose( const TColliderEntry& p_entry )
+    {
+        if ( p_entry.m_body == nullptr ) return p_entry.m_staticPose;
+        if ( p_entry.m_body->isDynamic() && p_entry.m_bodyEntry != nullptr )
+            return { p_entry.m_bodyEntry->m_position, p_entry.m_bodyEntry->m_orientation, p_entry.m_bodyEntry->m_scale };
+        return worldPose( *p_entry.m_node );
+    }
+
+    std::optional<TRaycastHit> TPhysicsSystem::raycast( const TRay& p_ray, float p_maxDist, uint32_t p_mask, const TSceneNode* p_ignore ) const
+    {
+        ensureBroadphase();
+
+        std::optional<TRaycastHit> best;
+        float                      bestT = p_maxDist;
+        auto                       test  = [ & ]( const TColliderEntry& p_entry, const TWorldPose& p_pose )
+        {
+            const TColliderComponent& col = *p_entry.m_collider;
+            if ( !col.m_enabled || ( col.m_layer & p_mask ) == 0 || p_entry.m_node == p_ignore ) return;
+            const auto hit = rayVsCollider( p_ray, bestT, p_pose.m_center, p_pose.m_rotation, p_pose.m_scale, col );
+            if ( !hit ) return;
+            bestT = hit->m_t;
+            best  = TRaycastHit{ .m_node     = p_entry.m_node,
+                                 .m_collider = p_entry.m_collider,
+                                 .m_point    = p_ray.at( hit->m_t ),
+                                 .m_normal   = hit->m_normal,
+                                 .m_distance = hit->m_t };
+        };
+
+        for ( const TColliderEntry* entry : m_movers )
+        {
+            const TWorldPose pose = queryPose( *entry );
+            const TWorldAABB box  = worldAabb( pose, *entry->m_collider );
+            const auto       span = rayAabb( p_ray, box.m_min, box.m_max );
+            if ( span && span->x <= bestT ) test( *entry, pose );
+        }
+
+        for ( const TColliderEntry* entry : m_staticOversized ) test( *entry, entry->m_staticPose );
+
+        const auto span = rayAabb( p_ray, m_staticBounds.m_min, m_staticBounds.m_max );
+        if ( m_staticGrid.empty() || !span ) return best;
+
+        float      t    = std::max( span->x, 0.0f );
+        glm::ivec3 cell = glm::ivec3( glm::floor( p_ray.at( t ) / g_kStaticCellSize ) );
+        glm::ivec3 step( 0 );
+        glm::vec3  tMax( std::numeric_limits<float>::infinity() );
+        glm::vec3  tDelta( std::numeric_limits<float>::infinity() );
+        for ( int axis = 0; axis < 3; ++axis )
+        {
+            const float d = p_ray.m_dir[ axis ];
+            if ( std::abs( d ) < g_kEpsilon ) continue;
+            step[ axis ]         = d > 0.0f ? 1 : -1;
+            const float boundary = static_cast<float>( cell[ axis ] + ( d > 0.0f ? 1 : 0 ) ) * g_kStaticCellSize;
+            tMax[ axis ]         = ( boundary - p_ray.m_origin[ axis ] ) / d;
+            tDelta[ axis ]       = g_kStaticCellSize / std::abs( d );
+        }
+
+        while ( t <= std::min( span->y, bestT ) )
+        {
+            if ( const auto it = m_staticGrid.find( cellKey( cell.x, cell.y, cell.z ) ); it != m_staticGrid.end() )
+                for ( const TColliderEntry* entry : it->second ) test( *entry, entry->m_staticPose );
+
+            const int axis = tMax.x < tMax.y ? ( tMax.x < tMax.z ? 0 : 2 ) : ( tMax.y < tMax.z ? 1 : 2 );
+            t              = tMax[ axis ];
+            cell[ axis ] += step[ axis ];
+            tMax[ axis ] += tDelta[ axis ];
+        }
+        return best;
+    }
+
+    std::span<const TOverlapHit> TPhysicsSystem::overlapSphere( const glm::vec3& p_center, float p_radius, uint32_t p_mask )
+    {
+        ensureBroadphase();
+        m_queryCandidates.clear();
+        m_overlapHits.clear();
+
+        const TWorldAABB box{ p_center - glm::vec3( p_radius ), p_center + glm::vec3( p_radius ) };
+        for ( const TColliderEntry* entry : m_movers )
+        {
+            const TWorldAABB moverBox = worldAabb( queryPose( *entry ), *entry->m_collider );
+            if ( aabbOverlap( box.m_min, box.m_max, moverBox.m_min, moverBox.m_max ) ) m_queryCandidates.push_back( entry );
+        }
+
+        m_queryCandidates.insert( m_queryCandidates.end(), m_staticOversized.begin(), m_staticOversized.end() );
+        const auto addCell = [ & ]( const std::vector<const TColliderEntry*>& p_cell )
+        { m_queryCandidates.insert( m_queryCandidates.end(), p_cell.begin(), p_cell.end() ); };
+        const TCellRange cells = cellRange( box, g_kStaticCellSize );
+        if ( cells.count() > maxCellRefs() )
+        {
+            for ( const auto& cell : std::views::values( m_staticGrid ) ) addCell( cell );
+        }
+        else
+        {
+            cells.forEach(
+                    [ & ]( int p_x, int p_y, int p_z )
+                    {
+                        if ( const auto it = m_staticGrid.find( cellKey( p_x, p_y, p_z ) ); it != m_staticGrid.end() ) addCell( it->second );
+                    } );
+        }
+        std::ranges::sort( m_queryCandidates );
+        const auto duplicates = std::ranges::unique( m_queryCandidates );
+        m_queryCandidates.erase( duplicates.begin(), duplicates.end() );
+
+        const TShapeWorld sphere{ p_center, glm::quat( 1.0f, 0.0f, 0.0f, 0.0f ), glm::vec3( 1.0f ), nullptr };
+        const TShapeDims  sphereDims{ .m_shape = TColliderShape::Sphere, .m_radius = p_radius };
+        for ( const TColliderEntry* entry : m_queryCandidates )
+        {
+            const TColliderComponent& col = *entry->m_collider;
+            if ( !col.m_enabled || ( col.m_layer & p_mask ) == 0 ) continue;
+            const TWorldPose  pose = queryPose( *entry );
+            const TShapeWorld shape{ pose.m_center, pose.m_rotation, pose.m_scale, &col };
+            glm::vec3         normal{ 0.0f };
+            float             penetration = 0.0f;
+            if ( narrowphase( shape, dimsOf( shape ), sphere, sphereDims, normal, penetration ) && penetration > 0.0f )
+                m_overlapHits.push_back( { entry->m_node, entry->m_collider } );
+        }
+        return m_overlapHits;
     }
 
     void TPhysicsSystem::writeTransforms()

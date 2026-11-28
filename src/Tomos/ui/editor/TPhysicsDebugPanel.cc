@@ -32,7 +32,7 @@ namespace Tomos
         ImGui::Text( "Bodies: %zu   Colliders: %zu", phys->bodyCount(), phys->colliderCount() );
         ImGui::Text( "Fixed dt: %.4f   Accumul: %.4f   Alpha: %.3f", phys->fixedDt(), phys->accumulator(), phys->alpha() );
         ImGui::Text( "Steps last frame: %d   Contacts: %d", phys->lastStepCount(), phys->lastContactCount() );
-        ImGui::Text( "Trigger events: %d   Active overlaps: %d", phys->lastTriggerEventCount(), phys->activeOverlapCount() );
+        ImGui::Text( "Collision events: %d   Active pairs: %d", phys->lastCollisionEventCount(), phys->activePairCount() );
 
         ImGui::Separator();
         ImGui::Checkbox( "Overlay colliders", &p_ctx.m_overlayColliders );

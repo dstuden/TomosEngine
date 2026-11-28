@@ -1,23 +1,47 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
+#include <deque>
 #include <functional>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <optional>
+#include <span>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "Tomos/systems/TSystem.hh"
 #include "Tomos/systems/physics/TColliderComponent.hh"
+#include "Tomos/systems/physics/TPhysicsLayers.hh"
 #include "Tomos/systems/physics/TRigidBodyComponent.hh"
 #include "Tomos/systems/physics/TSpringComponent.hh"
+#include "Tomos/util/math/TRay.hh"
 
 namespace Tomos
 {
     class TSceneNode;
     class TTime;
 
-    // Fixed timestep + render interpolation. Register after TScriptSystem.
+    enum class TCollisionListenerId : uint32_t
+    {
+    };
+
+    struct TRaycastHit
+    {
+        TSceneNode*         m_node     = nullptr;
+        TColliderComponent* m_collider = nullptr;
+        glm::vec3           m_point{ 0.0f };
+        glm::vec3           m_normal{ 0.0f };
+        float               m_distance = 0.0f;
+    };
+
+    struct TOverlapHit
+    {
+        TSceneNode*         m_node     = nullptr;
+        TColliderComponent* m_collider = nullptr;
+    };
+
     class TPhysicsSystem : public TSystem
     {
     public:
@@ -31,7 +55,7 @@ namespace Tomos
         // Colliders spanning more cells than this skip the grid and pair with everything.
         int m_maxBroadphaseCellRefs = 4096;
 
-        using TOverlapListener = std::function<void( TSceneNode& p_a, TSceneNode& p_b, TOverlapPhase p_phase )>;
+        using TCollisionListener = std::function<void( const TCollisionEvent& p_event )>;
 
         [[nodiscard]] bool matches( const TComponent& p_component ) const override;
 
@@ -40,17 +64,27 @@ namespace Tomos
 
         void update( float p_dt ) override;
 
-        void setOverlapListener( TOverlapListener p_listener ) { m_overlapListener = std::move( p_listener ); }
+        void bind( const TSystemContext& p_ctx ) override
+        {
+            m_time = p_ctx.m_time;
+            m_ecs  = p_ctx.m_ecs;
+        }
 
-        void bind( const TSystemContext& p_ctx ) override { m_time = p_ctx.m_time; }
+        [[nodiscard]] TCollisionListenerId addCollisionListener( TCollisionListener p_listener );
+        void                               removeCollisionListener( TCollisionListenerId p_id );
+
+        [[nodiscard]] std::optional<TRaycastHit> raycast( const TRay& p_ray, float p_maxDist, uint32_t p_mask = TPhysicsLayer::g_all,
+                                                          const TSceneNode* p_ignore = nullptr ) const;
+
+        [[nodiscard]] std::span<const TOverlapHit> overlapSphere( const glm::vec3& p_center, float p_radius, uint32_t p_mask = TPhysicsLayer::g_all );
 
         [[nodiscard]] float fixedDt() const;
         [[nodiscard]] float accumulator() const { return m_accumulator; }
         [[nodiscard]] float alpha() const { return m_alpha; }
         [[nodiscard]] int   lastStepCount() const { return m_lastStepCount; }
         [[nodiscard]] int   lastContactCount() const { return m_lastContactCount; }
-        [[nodiscard]] int   lastTriggerEventCount() const { return m_lastTriggerEventCount; }
-        [[nodiscard]] int   activeOverlapCount() const { return static_cast<int>( m_activeOverlaps.size() ); }
+        [[nodiscard]] int   lastCollisionEventCount() const { return m_lastCollisionEventCount; }
+        [[nodiscard]] int   activePairCount() const { return static_cast<int>( m_pairs.size() ); }
 
         [[nodiscard]] size_t bodyCount() const { return m_bodies.size(); }
         [[nodiscard]] size_t colliderCount() const { return m_colliders.size(); }
@@ -87,6 +121,8 @@ namespace Tomos
             glm::quat            m_previousOrientation{ 1.0f, 0.0f, 0.0f, 0.0f };
             glm::quat            m_lastWrittenOrientation{ 1.0f, 0.0f, 0.0f, 0.0f };
             glm::vec3            m_scale{ 1.0f };
+            glm::vec3            m_frameForce{ 0.0f };
+            glm::vec3            m_frameTorque{ 0.0f };
 
             // Snap without interpolating from the old pose.
             void resetPosition( const glm::vec3& p_pos ) { m_position = m_previousPosition = m_lastWritten = p_pos; }
@@ -113,6 +149,7 @@ namespace Tomos
             TRigidBodyComponent* m_body      = nullptr;
             TBodyEntry*          m_bodyEntry = nullptr;  // m_bodies entry for m_body
             int                  m_stepIndex = -1;  // index in the current step's collider list; -1 = not in it
+            uint32_t             m_pairCount = 0;
 
             // Static colliders: cached pose/bounds, valid while transform version and shape match.
             TWorldPose m_staticPose{};
@@ -138,22 +175,51 @@ namespace Tomos
             glm::vec3 m_point{ 0.0f };
         };
 
-        struct TOverlapKey
+        struct TPairKey
         {
             TColliderComponent* m_a = nullptr;
             TColliderComponent* m_b = nullptr;
 
-            bool operator==( const TOverlapKey& p_o ) const { return m_a == p_o.m_a && m_b == p_o.m_b; }
+            bool operator==( const TPairKey& p_o ) const { return m_a == p_o.m_a && m_b == p_o.m_b; }
         };
 
-        struct TOverlapKeyHash
+        struct TPairKeyHash
         {
-            size_t operator()( const TOverlapKey& p_k ) const noexcept
+            size_t operator()( const TPairKey& p_k ) const noexcept
             {
                 const auto ha = std::hash<const void*>{}( p_k.m_a );
                 const auto hb = std::hash<const void*>{}( p_k.m_b );
                 return ha ^ ( hb + 0x9e3779b9 + ( ha << 6 ) + ( ha >> 2 ) );
             }
+        };
+
+        struct TPairContact
+        {
+            glm::vec3 m_normal{ 0.0f };
+            glm::vec3 m_point{ 0.0f };
+            bool      m_trigger = false;
+        };
+
+        struct TPairState
+        {
+            TPairContact m_contact{};
+            uint32_t     m_stamp = 0;
+        };
+
+        struct TPairEvent
+        {
+            TColliderComponent* m_a     = nullptr;
+            TSceneNode*         m_nodeA = nullptr;
+            TColliderComponent* m_b     = nullptr;
+            TSceneNode*         m_nodeB = nullptr;
+            TCollisionPhase     m_phase = TCollisionPhase::Stay;
+            TPairContact        m_contact{};
+        };
+
+        struct TListenerEntry
+        {
+            TCollisionListenerId m_id{};
+            TCollisionListener   m_fn;
         };
 
         void step( float p_dt );
@@ -163,15 +229,19 @@ namespace Tomos
         void writeTransforms();
         void refreshInertia( TBodyEntry& p_entry, const TWorldPose& p_pose );
         void refreshStaticCache( TColliderEntry& p_entry );
-        // Consumes m_scratchOverlaps as the current frame's overlap set (swap into m_activeOverlaps).
-        void finishOverlapFrame();
-        void emitOverlap( TColliderComponent& p_a, TSceneNode& p_nodeA, TColliderComponent& p_b, TSceneNode& p_nodeB, TOverlapPhase p_phase );
+        void              ensureBroadphase() const;
+        [[nodiscard]] int maxCellRefs() const { return std::max( m_maxBroadphaseCellRefs, 1 ); }
+        void              notePair( TColliderEntry& p_a, TColliderEntry& p_b, const glm::vec3& p_normalTowardA, const glm::vec3& p_point, bool p_trigger );
+        void              finishPairStep();
+        void              exitPairsOf( const TColliderComponent* p_col );
+        void              emitCollision( const TPairEvent& p_event );
 
         [[nodiscard]] static TColliderComponent*  colliderOn( TSceneNode* p_node );
         [[nodiscard]] static TRigidBodyComponent* bodyOn( TSceneNode* p_node );
 
-        static TOverlapKey makeOverlapKey( TColliderComponent* p_a, TColliderComponent* p_b );
+        static TPairKey    makePairKey( TColliderComponent* p_a, TColliderComponent* p_b );
         static TWorldPose  worldPose( const TSceneNode& p_node );
+        static TWorldPose  queryPose( const TColliderEntry& p_entry );
         static void        setWorldTranslation( TSceneNode& p_node, const glm::vec3& p_worldPos );
         static void        setWorldPose( TSceneNode& p_node, const glm::vec3& p_worldPos, const glm::quat& p_worldRot );
         static TWorldAABB  worldAabb( const TWorldPose& p_pose, const TColliderComponent& p_col );
@@ -205,34 +275,35 @@ namespace Tomos
         static void resolveDynamicVsDynamic( TBodyEntry& p_a, const TColliderComponent& p_colA, const glm::vec3& p_scaleA, TBodyEntry& p_b,
                                              const TColliderComponent& p_colB, const glm::vec3& p_scaleB );
 
-        struct TOverlapEvent
-        {
-            TColliderComponent* m_a     = nullptr;
-            TSceneNode*         m_nodeA = nullptr;
-            TColliderComponent* m_b     = nullptr;
-            TSceneNode*         m_nodeB = nullptr;
-            TOverlapPhase       m_phase = TOverlapPhase::Stay;
-        };
-
         std::unordered_map<TRigidBodyComponent*, TBodyEntry>    m_bodies;
         std::unordered_map<TColliderComponent*, TColliderEntry> m_colliders;
 
-        // Body-less colliders live in a cached static grid; movers are paired against it.
-        static constexpr float                                     g_kStaticCellSize = 8.0f;
-        std::unordered_map<uint64_t, std::vector<TColliderEntry*>> m_staticGrid;
-        std::vector<TColliderEntry*>                               m_staticOversized;
-        bool                                                       m_staticDirty = true;
-        std::unordered_map<TSpringComponent*, TSpringEntry>        m_springs;
-        std::unordered_set<TOverlapKey, TOverlapKeyHash>        m_activeOverlaps;
-        std::unordered_set<TOverlapKey, TOverlapKeyHash>           m_scratchOverlaps;
-        std::vector<TOverlapEvent>                       m_scratchOverlapEvents;
-        TOverlapListener                                 m_overlapListener;
-        const TTime*                                     m_time = nullptr;
+        static constexpr float                                                   g_kStaticCellSize = 8.0f;
+        mutable std::unordered_map<uint64_t, std::vector<const TColliderEntry*>> m_staticGrid;
+        mutable std::vector<const TColliderEntry*>                               m_staticOversized;
+        mutable TWorldAABB                                                       m_staticBounds{};
+        mutable bool                                                             m_staticDirty = true;
+        mutable std::vector<const TColliderEntry*>                               m_movers;
+        mutable bool                                                             m_moversDirty = true;
 
-        float m_accumulator           = 0.0f;
-        float m_alpha                 = 0.0f;
-        int   m_lastStepCount         = 0;
-        int   m_lastContactCount      = 0;
-        int   m_lastTriggerEventCount = 0;
+        std::unordered_map<TSpringComponent*, TSpringEntry>    m_springs;
+        std::unordered_map<TPairKey, TPairState, TPairKeyHash> m_pairs;
+        uint32_t                                               m_stepStamp = 0;
+        std::vector<TPairEvent>                                m_stepEvents;
+        std::vector<TPairEvent>                                m_exitEvents;
+        std::deque<TListenerEntry>                             m_listeners;
+        uint32_t                                               m_nextListenerId = 1;
+        int                                                    m_dispatchDepth  = 0;
+        bool                                                   m_listenersDirty = false;
+        std::vector<const TColliderEntry*>                     m_queryCandidates;
+        std::vector<TOverlapHit>                               m_overlapHits;
+        const TTime*                                           m_time = nullptr;
+        TECS*                                                  m_ecs  = nullptr;
+
+        float m_accumulator             = 0.0f;
+        float m_alpha                   = 0.0f;
+        int   m_lastStepCount           = 0;
+        int   m_lastContactCount        = 0;
+        int   m_lastCollisionEventCount = 0;
     };
 }  // namespace Tomos

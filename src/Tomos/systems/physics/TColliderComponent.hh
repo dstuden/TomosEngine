@@ -20,15 +20,24 @@ namespace Tomos
         Cylinder = 3,
     };
 
-    // Trigger pair lifecycle (TPhysicsSystem fixed step).
-    enum class TOverlapPhase : int
+    enum class TCollisionPhase : int
     {
         Enter = 0,
         Stay  = 1,
         Exit  = 2,
     };
 
-    using TOverlapCallback = std::function<void( TSceneNode& p_self, TSceneNode& p_other, TOverlapPhase p_phase )>;
+    struct TCollisionEvent
+    {
+        TSceneNode&     m_self;
+        TSceneNode&     m_other;
+        TCollisionPhase m_phase   = TCollisionPhase::Enter;
+        bool            m_trigger = false;
+        glm::vec3       m_normal{ 0.0f };
+        glm::vec3       m_point{ 0.0f };
+    };
+
+    using TCollisionCallback = std::function<void( const TCollisionEvent& p_event )>;
 
     // World pose from node transform. Sizes are local (x scale).
     // Capsule/Cylinder: m_radius (XZ) + m_halfHeight (Y shaft); tip-to-tip capsule ~ 2*(halfHeight+radius).
@@ -42,12 +51,13 @@ namespace Tomos
         TOMOS_ANN( Reflect::UiLabel{ "Half extents" } ) glm::vec3 m_halfExtents = { 0.5f, 0.5f, 0.5f };
 
         TOMOS_ANN( Reflect::UiLabel{ "Trigger" } ) bool m_isTrigger = false;
-        bool                                    m_enabled   = true;
+        TOMOS_ANN( Reflect::UiLabel{ "Report contacts" } ) bool m_reportContacts = false;
+        bool m_enabled                                                           = true;
 
         TOMOS_ANN( Reflect::UiSkip{} ) uint32_t m_layer = TPhysicsLayer::g_default;
         TOMOS_ANN( Reflect::UiSkip{} ) uint32_t m_mask  = TPhysicsLayer::g_all;
 
-        TOMOS_ANN( Reflect::Skip{} ) TOverlapCallback m_onOverlap;
+        TOMOS_ANN( Reflect::Skip{} ) TCollisionCallback m_onCollision;
 
         [[nodiscard]] bool interactsWith( const TColliderComponent& p_other ) const
         {
