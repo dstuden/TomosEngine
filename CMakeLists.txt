@@ -29,6 +29,8 @@ add_library(Tomos STATIC
 	src/Tomos/util/cli/TCliArgs.cc
 	src/Tomos/util/random/TRandom.hh
 	src/Tomos/util/random/TRandom.cc
+	src/Tomos/util/hash/TStringHash.hh
+	src/Tomos/util/text/TUtf8.hh
 
 	# Memory (arenas / frame allocator / level store)
 	src/Tomos/util/memory/TArena.hh
@@ -58,6 +60,7 @@ add_library(Tomos STATIC
 	src/Tomos/core/events/application/TApplicationEvent.hh
 	src/Tomos/core/window/TWindow.cc
 	src/Tomos/core/window/TWindow.hh
+	src/Tomos/core/window/TWindowMode.hh
 	src/Tomos/core/input/TInput.hh
 	src/Tomos/core/input/TInput.cc
 	src/Tomos/core/input/TActionMap.hh
@@ -73,6 +76,7 @@ add_library(Tomos STATIC
 	src/Tomos/util/transform/TTransform.hh
 	src/Tomos/systems/TComponent.hh
 	src/Tomos/systems/TSystem.hh
+	src/Tomos/systems/TSystemOrder.hh
 	# Script system
 	src/Tomos/systems/script/TScript.hh
 	src/Tomos/systems/script/TScriptComponent.hh
@@ -117,6 +121,8 @@ add_library(Tomos STATIC
 	# Audio system
 	src/Tomos/systems/audio/TAudioClip.hh
 	src/Tomos/systems/audio/TAudioComponent.hh
+	src/Tomos/systems/audio/TAudioDevice.hh
+	src/Tomos/systems/audio/TAudioDevice.cc
 	src/Tomos/systems/audio/TAudioSystem.hh
 	src/Tomos/systems/audio/TAudioSystem.cc
 	# Physics system
@@ -124,6 +130,8 @@ add_library(Tomos STATIC
 	src/Tomos/systems/physics/TColliderComponent.hh
 	src/Tomos/systems/physics/TSpringComponent.hh
 	src/Tomos/systems/physics/TPhysicsLayers.hh
+	src/Tomos/systems/physics/TPhysicsShapes.hh
+	src/Tomos/systems/physics/TPhysicsShapes.cc
 	src/Tomos/systems/physics/TPhysicsSystem.hh
 	src/Tomos/systems/physics/TPhysicsSystem.cc
 	# Asset system
@@ -192,6 +200,7 @@ add_library(Tomos STATIC
 	src/Tomos/gpu/vulkan/TVkGpu.Upload.cc
 	# Clustered forward renderer
 	src/Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh
+	src/Tomos/gpu/vulkan/renderer/TRenderHook.hh
 	src/Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.cc
 	src/Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.Pipelines.cc
 	src/Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.Record.cc
@@ -208,6 +217,7 @@ add_library(Tomos STATIC
 	src/Tomos/gpu/vulkan/post/TPostBloom.cc
 	src/Tomos/util/math/TFrustum.hh
 	src/Tomos/util/math/TProjection.hh
+	src/Tomos/util/math/TRay.hh
 	# UI
 	src/Tomos/ui/TUiBackend.hh
 	src/Tomos/ui/TUiLayer.hh
@@ -296,6 +306,7 @@ set(TOMOS_EDITOR_SOURCES
 	src/Tomos/ui/editor/TSceneEditorLayer.cc
 )
 if(TOMOS_BUILD_EDITOR)
+	target_compile_definitions(Tomos PUBLIC TOMOS_HAS_EDITOR=1)
 	add_library(TomosEditor STATIC ${TOMOS_EDITOR_SOURCES})
 	target_link_libraries(TomosEditor PUBLIC Tomos)
 	target_link_libraries(TomosEditor PRIVATE tomos_build_flags glm::glm nlohmann_json::nlohmann_json)
@@ -310,8 +321,6 @@ endif()
 set(TOMOS_ENGINE_GLSL
 	${TOMOS_SHADER_SRC_DIR}/forward.vert
 	${TOMOS_SHADER_SRC_DIR}/forward.frag
-	${TOMOS_SHADER_SRC_DIR}/ground.vert
-	${TOMOS_SHADER_SRC_DIR}/ground.frag
 	${TOMOS_SHADER_SRC_DIR}/shadow.vert
 	${TOMOS_SHADER_SRC_DIR}/skinned.vert
 	${TOMOS_SHADER_SRC_DIR}/skinned_shadow.vert

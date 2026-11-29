@@ -57,7 +57,7 @@ CMake helpers (`cmake/TomosDeploy.cmake`):
 | Helper | What it does |
 |---|---|
 | `tomos_compile_shaders(<name> SOURCES ... [INCLUDE_DIRS ...] [OUTPUT_DIR ...])` | Compiles GLSL to SPIR-V into a custom target. Configure fails on duplicate basenames, or on a basename that an engine shader already uses (SPIR-V is deployed flat). |
-| `tomos_deploy_runtime(<app> [ASSETS ...] [RESOURCES ...] [SHADERS ...])` | Post-build: copies engine SPIR-V and any `SHADERS` targets to `<bin>/shaders`, engine and extra resources to `<bin>/resources`, and each `ASSETS` dir to `<bin>/assets`. |
+| `tomos_deploy_runtime(<app> [ASSETS ...] [RESOURCES ...] [SHADERS ...])` | Copies engine SPIR-V and any `SHADERS` targets to `<bin>/shaders` (an always-run target, so shader-only edits deploy), engine and extra resources to `<bin>/resources`, and each `ASSETS` dir to `<bin>/assets`. |
 | `tomos_enable_ipo(<target>)` | Enables link-time optimization where supported. |
 
 Options and macros:
@@ -88,9 +88,12 @@ The first candidate that has an `assets/` subdirectory, or that contains the con
 | Key | Default | Notes |
 |---|---|---|
 | `windowWidth`, `windowHeight`, `windowTitle` | 1280, 720, "Tomos Engine" | Only seeded from the constructor's `TWindowProps` when no config file exists yet. |
-| `windowMode` | `windowed` | `windowed` / `borderless` / `exclusive`. |
-| `presentMode` | `mailbox` | `fifo` / `mailbox` / `immediate`, with fallbacks. |
+| `windowMode` | `windowed` | `windowed` / `borderless` / `exclusive` (`TWindowMode`). |
+| `presentMode` | `mailbox` | `fifo` / `mailbox` / `immediate` (`TPresentPolicy`), with fallbacks. |
 | `msaa` | 4 | Scene MSAA sample count. The renderer uses the highest count the device supports at or below it (8, 4, 2, else 1). |
+| `masterVolume` | 1 | Master audio bus volume, 0..1. |
+
+`TProperty<T>` fields take scalars, strings and enums (stored as lowercase enumerator names); a property reads as its value and assigns from one. Games keep their own settings in sections: `configManager().section<T>( "key" )` (`T` a default-constructible reflected aggregate) returns the `T` loaded from that key on first use, the same instance afterwards; `save()` writes the engine keys at the root, each section under its key, and keeps keys nothing read.
 
 ## 3. Application and the frame
 
@@ -106,6 +109,7 @@ It owns:
 | `TVkGpu` | `gpu()` | Vulkan device, swapchain, renderer. |
 | `TAssetSystem` | `assetSystem()` | Global glTF package registry. |
 | `TAssetLoadQueue` | `assetLoadQueue()` | Background glTF decoding. |
+| `TAudioDevice` | `audio()` | Audio engine, clip cache, buses, one-shots and streams; outlives scenes. |
 | `TLayerStack` | `layerStack()` | Layers and overlays. |
 | `TTime` | `time()` | Frame and fixed time. |
 | `TFrameAllocator` | `frameAllocator()` | Per-frame bump allocator. |
@@ -130,8 +134,11 @@ all layers onRender (bottom → top)         TSceneLayer populates TFrameState, 
   ↓
 gpu.endFrame                               submit + present
 window.onUpdate                            poll events
+audio.tick                                 reclaim finished one-shots and streams
 frameAllocator.endFrame                    arena rewinds; frame pointers become invalid
 ```
+
+`dispatchEvent(event)` is public: window events go through it, and games raise their own events the same way. The application handles close and resize, then layers see the event top to bottom until one marks it handled.
 
 `TVkGpu::render()` uploads `TFrameState` into the current frame's buffers, then has the renderer record all passes (see [Rendering](#11-rendering)).
 
@@ -146,9 +153,10 @@ frameAllocator.endFrame                    arena rewinds; frame pointers become 
 
 `TSceneLayer` (`core/layers/TSceneLayer.hh`) runs the current scene:
 
-- **`onAttach`:** calls `startScene(scene())`, which registers the default systems, activates the scene, then calls `onSystemsReady()` once.
-- **`onUpdate`:** when the simulation is playing, runs `earlyUpdate` → `update` → `computeTransforms` → `lateUpdate` over all systems. When paused (`TSceneManager::setSimulationPlaying(false)`), only animation, animated textures, the camera, mesh bones and the static sprite grid tick, so the editor viewport stays live. Scripts, physics and audio stop.
-- **`onRender`:** runs `computeTransforms` again (overlays may have moved nodes), fills `TFrameState` (camera, meshes, lights, color grade, sprites, sprite rigs, particles, in that order), then calls `gpu->render()`.
+- **`onAttach`:** calls `startScene(scene())`: the scene's `registerSystems` (once per scene), then the default systems, `bind`, `activate`, and `onSystemsReady()` once.
+- **`onUpdate`:** runs `earlyUpdate` → `update` → `computeTransforms` → `lateUpdate` over all systems. When paused (`TSceneManager::setSimulationPlaying(false)`), a system runs only the phases its `pausedPhases()` lists: animation and animated textures keep `update`; the camera, mesh bones and the static sprite grid keep `lateUpdate`, so the editor viewport stays live. Scripts, physics and audio stop.
+- **`onRender`:** runs `computeTransforms` again (overlays may have moved nodes), clears the frame state (`TFrameState::beginPopulate`), runs every system's `populate` in system order, then calls `gpu->render()`.
+- **`onEvent`:** while simulating, passes the event to the systems (`TECS::dispatchEvent`) until one marks it handled.
 
 `TSceneLayer::scene()` and `TSceneLayer::system<T>()` are static shortcuts to the current scene and its systems.
 
@@ -165,6 +173,7 @@ frameAllocator.endFrame                    arena rewinds; frame pointers become 
 Lifecycle:
 
 - `createNode(name)` makes a pooled node; attach it with `addChild`.
+- Override `registerSystems(ecs)` to add the scene's own systems (or a subclass replacing a default); it runs once per scene, before the defaults.
 - Override `onSystemsReady()` to spawn content. It runs once per scene instance, after systems are registered and the scene is active.
 - `clearLevel()` destroys every pooled node and component; the root survives.
 
@@ -225,41 +234,43 @@ API:
 
 ## 6. Systems
 
-`TSystem` (`systems/TSystem.hh`) interface:
+`TSystem` (`systems/TSystem.hh`) interface; every hook but `matches` is optional:
 
 | Method | When it runs |
 |---|---|
 | `matches(component)` | Decides which components the system receives. `TTypedSystem<T>` matches by `dynamic_cast`, so derived components reach their base system. |
-| `bind(const TSystemContext&)` | Once at scene start, before components attach. The context carries `m_scene`, `m_gpu`, `m_assets`, `m_time` and `m_ecs`. |
+| `bind(const TSystemContext&)` | At scene start, before components attach (or when added to a bound scene). The context carries `m_scene`, `m_gpu`, `m_assets`, `m_time`, `m_ecs` and `m_audio`. |
 | `componentCreated` / `componentDestroyed` | When a matching component is added to or removed from a live scene. |
-| `earlyUpdate` / `update` / `lateUpdate` | Per frame, in registration order. |
+| `earlyUpdate` / `update` / `lateUpdate` | Per frame, in system order. |
+| `populate(TFrameState&, const TPopulateCtx&)` | In `onRender`, after `computeTransforms`, in system order. Append only: the layer clears the frame state once before the first system. The context has the render aspect and the simulation step (`m_simDt`, 0 while paused). |
+| `fixedUpdate(dt)` | Once per physics step, before integration; `TPhysicsSystem` drives it. |
+| `onEvent(TEvent&)` | Layer events while simulating; marking the event handled stops the later systems. |
+| `pausedPhases()` | Phases (`TSystemPhase::Early` / `Update` / `Late`, as a mask) that keep running while paused. Default none. |
 
 `TECS` (`core/ecs/TECS.hh`) holds the systems:
 
-- `addSystem(unique_ptr)` adds one.
-- `getSystem<T>()` throws if the system is missing; `maybeGetSystem<T>()` returns null.
-- `systems()` lists them all.
+- `addSystem(unique_ptr, order = TSystemOrder::g_game)` inserts by order; equal orders keep insertion order. Added to a bound scene, the system is bound at once and, if the scene is active, receives `componentCreated` for the matching components already attached. A system may add systems mid-phase. One added during `bind()` or while components attach (a `componentCreated`, an `addChild` subtree, scene activation) waits until that finishes, then joins with one replay, so every component reaches it exactly once.
+- `getSystem<T>()` throws if the system is missing; `maybeGetSystem<T>()` returns null. Both also find a system still waiting to join.
 
-`TSceneLayer::registerDefaultSystems` adds these if they are not already present, in this order:
+`TSceneLayer::registerDefaultSystems` adds these if no system of that type (or derived) exists yet, at the `TSystemOrder` (`systems/TSystemOrder.hh`) positions:
 
-| # | System | Handles |
-|---|---|---|
-| 1 | `TScriptSystem` | `TScriptComponent` |
-| 2 | `TPhysicsSystem` | rigid bodies, colliders, springs |
-| 3 | `TAnimationSystem` | `TAnimatorComponent` |
-| 4 | `TAnimatedTextureSystem` | (no components) advances animated textures in use |
-| 5 | `TCameraSystem` | cameras |
-| 6 | `TMeshSystem` | meshes and skinned meshes |
-| 7 | `TLightSystem` | lights |
-| 8 | `TColorGradeSystem` | `TColorGradeComponent` |
-| 9 | `TSpriteSystem` | sprites |
-| 10 | `TSpriteRigSystem` | sprite rigs |
-| 11 | `TParticleSystem` | particle emitters |
-| 12 | `TAudioSystem` | audio |
+| Order | System | Handles | Paused |
+|---|---|---|---|
+| 100 `g_script` | `TScriptSystem` | `TScriptComponent` | |
+| 150 `g_game` | (default for game systems) | | |
+| 200 `g_physics` | `TPhysicsSystem` | rigid bodies, colliders, springs | |
+| 300 `g_animation` | `TAnimationSystem` | `TAnimatorComponent` | update |
+| 400 `g_animatedTexture` | `TAnimatedTextureSystem` | (no components) advances animated textures drawn last frame | update |
+| 500 `g_camera` | `TCameraSystem` | cameras | late |
+| 600 `g_mesh` | `TMeshSystem` | meshes and skinned meshes | late |
+| 700 `g_light` | `TLightSystem` | lights | |
+| 800 `g_colorGrade` | `TColorGradeSystem` | `TColorGradeComponent` | |
+| 900 `g_sprite` | `TSpriteSystem` | sprites | late |
+| 1000 `g_spriteRig` | `TSpriteRigSystem` | sprite rigs | |
+| 1100 `g_particle` | `TParticleSystem` | particle emitters | |
+| 1200 `g_audio` | `TAudioSystem` | audio | |
 
-Each phase iterates the systems in this order, so scripts run before physics in `update`, and physics writes interpolated poses at the end of its own `update`. A script that needs this frame's physics result (for example a follow camera) should read it in `lateUpdate`.
-
-A game adds its own systems with `ecs().addSystem(...)` before the scene starts. Systems added later are not bound.
+Each phase iterates the systems in this order, so scripts run before physics in `update`, and physics writes interpolated poses at the end of its own `update`. A script that needs this frame's physics result (for example a follow camera) should read it in `lateUpdate`. Populate follows the same order and only appends, so a game system's lights, sprites or draw calls survive the built-in systems. The camera fills view / projection at `g_camera`: a system that reads this frame's camera matrices in `populate` (culling, billboards) needs an order after `TSystemOrder::g_camera`.
 
 ## 7. Components
 
@@ -267,7 +278,7 @@ Engine components and their serialized type keys:
 
 | Component | Type key | System | Notes |
 |---|---|---|---|
-| `TCameraComponent` | `camera` | Camera | Perspective (`m_fov`, vertical radians) or orthographic (`m_orthoHalfHeight`). The lowest active node id is the active camera. |
+| `TCameraComponent` | `camera` | Camera | Perspective (`m_fov`, vertical radians) or orthographic (`m_orthoHalfHeight`). Among active cameras the highest `m_priority` renders, then the lowest node id. |
 | `TLightComponent` | `light` | Light | `Point`, `Directional`, `Spot`, `Ambient`. Ambient lights only add `color × intensity` to the ambient term. |
 | `TMeshComponent` | `mesh` | Mesh | Borrows a mesh and material from a `TGpuAsset`; optional bag texture overrides. |
 | `TSkinnedMeshComponent` | `skinnedMesh` | Mesh | Adds `m_joints`; bone matrices are computed in `TMeshSystem::lateUpdate`. |
@@ -275,9 +286,9 @@ Engine components and their serialized type keys:
 | `TSpriteComponent` | `sprite` | Sprite | World-space billboard sprite. |
 | `TSpriteRigComponent` | `spriteRig` | Sprite rig | Cut-out sprite animation from a JSON rig. |
 | `TParticleEmitterComponent` | `particleEmitter` | Particle | GPU particles. |
-| `TAudioComponent` | `audio` | Audio | Clip from the scene bag; spatial or 2D. |
+| `TAudioComponent` | `audio` | Audio | Clip from the scene bag; spatial or 2D; plays on a named bus. |
 | `TRigidBodyComponent` | `rigidBody` | Physics | Dynamic or kinematic body. |
-| `TColliderComponent` | `collider` | Physics | Sphere, box (OBB), capsule, cylinder; trigger option. |
+| `TColliderComponent` | `collider` | Physics | Sphere, box (OBB), capsule, cylinder; trigger and contact-report options. |
 | `TSpringComponent` | `spring` | Physics | Spring-damper between this node and another node or a world anchor. |
 | `TColorGradeComponent` | `colorGrade` | Color grade | Scene color grade (see [Post processing](#post-processing)). |
 | `TScriptComponent` | `script` | Script | Wraps a `TScript`; saved as `{ "type": "script", "script": "<name>", ...fields }`. |
@@ -312,7 +323,7 @@ Supported field types:
 Entry points:
 
 - **`Reflect::saveFields(obj)` / `loadFields(obj, json)`:** JSON. Missing keys keep their defaults, and an unknown enum value logs a warning and keeps the default.
-- **`Reflect::editFields(obj)`:** ImGui widgets for scalar, enum, vector, color and node-handle fields. Nested aggregates are not drawn.
+- **`Reflect::editFields(obj)`:** ImGui widgets for scalar (including `uint16_t`), enum, vector, color and node-handle fields. Nested aggregates are not drawn; call it on them directly.
 
 ### Registering a component
 
@@ -336,20 +347,22 @@ Tomos::TComponentRegistry::get().registerType( Tomos::Reflect::makePodComponent<
   2. `T::onLoaded()` runs if present; it is inherited, so a component derived from `TCameraComponent` gets the camera's hook.
   3. The optional `postLoad(obj, ctx, json)` runs; it receives the resolve context (asset system, resource bag, GPU).
 
-Type matching is exact (`typeid`), so a derived component saves under its own key, not its base's.
+Each entry records its exact C++ type (`m_typeIndex`), so a derived component saves under its own key, not its base's, and an unregistered subclass has no entry. `TComponentRegistry::infoOf(component)` finds the entry by type index, `typeOf` its key.
+
+The entry also drives the editor: in editor builds (`TOMOS_HAS_EDITOR`, set with `TOMOS_BUILD_EDITOR`) `m_editFields` draws the reflected fields (base classes first, so a subclass of `TCameraComponent` shows the camera fields too) and runs `onLoaded()` after an edit; runtime-only builds leave it empty and compile no ImGui into these paths. `m_collectAssets` names the `TAssetSystem` assets a component uses, for the asset list a scene save writes; `makePodComponent` sets it for every type derived from `TMeshComponent` or `TAnimatorComponent`. The inspector uses a hand-written editor for the built-in types and scripts (the script's registered fields), then `m_editFields`; an unregistered sprite subclass (`TSpriteInstancesComponent`) shows the sprite editor as "sprite (instances)".
 
 ## 9. Scripts
 
 `TScript` (`systems/script/TScript.hh`) is gameplay code attached through a `TScriptComponent`.
 
-- **Hooks:** `onAttach`, `onDetach`, `earlyUpdate`, `update`, `lateUpdate`.
-- **`node()`** returns the owning node; it throws if called before `onAttach`.
+- **Hooks:** `onAttach`, `onStart`, `onDetach`, `earlyUpdate`, `update`, `lateUpdate`, `fixedUpdate`, `onEvent`.
+- **`node()`** returns the owning node and **`scene()`** its scene; both throw if called before `onAttach`.
 
 ```cpp
 class Spinner : public Tomos::TScript
 {
 public:
-    float m_speed = 1.0f;  // public fields are saved
+    float m_speed = 1.0f;  // public fields are saved and editable
     void  update( float p_dt ) override { node().m_transform.setRotation( /* ... */ ); }
 };
 
@@ -357,11 +370,17 @@ Tomos::TScriptRegistry::get().registerType<Spinner>( "Spinner" );
 node.addComponent( Tomos::TScriptComponent::make<Spinner>() );
 ```
 
-- `registerType<T>(name)` registers the factory and field save/load, and records `T`'s name, so `TScript::typeName()` returns it without an override.
+- `registerType<T>(name)` registers the factory, field save/load and, in editor builds, the inspector widgets, and records `T`'s name, so `TScript::typeName()` returns it without an override.
 - A script whose type was not registered has an empty name and is skipped on save.
 - `TScriptUtils::findScript<T>(node)` and `requireScript<T>(node)` find a script instance on a node.
 
-`onAttach` runs as soon as the component is added to a live scene, including during a scene load.
+Order:
+
+1. `onAttach` runs as soon as the component is added to a live scene, including during a scene load, and again after a reparent (`onDetach` then `onAttach`).
+2. `onStart` runs once per script lifetime (a reparent does not repeat it), at the start of the next simulated frame, before the script's first phase call. Every script attached earlier has had `onAttach`, so look other scripts and components up here instead of relying on attach order. Starts wait while the simulation is paused.
+3. The phases follow each frame. `fixedUpdate` runs once per physics step, `onEvent` for layer events while simulating (a handled event stops later scripts).
+
+A script destroyed during a phase is skipped for the rest of it; one attached during a phase joins from the next frame.
 
 ## 10. Resources and assets
 
@@ -392,11 +411,12 @@ Both expose `generation()`, which bumps when contents are cleared or replaced. C
 ### TSceneResourceBag
 
 - **`loadImage(gpu, path, addr, required, filter)`:** path-deduped. On failure it returns `gpu.missingTexture()` when `required`, else null.
-- **`resolveTexture` / `bindTexture` / `releaseTexture`:** static or animated textures (GIF, animated WebP, video through FFmpeg) referenced by a `TBagAnimatedTextureRef` (path, loop, playing, speed). Animated textures advance only while something uses them.
+- **`resolveTexture` / `bindTexture` / `releaseTexture`:** static or animated textures (GIF, animated WebP, video through FFmpeg) referenced by a `TBagAnimatedTextureRef` (path, loop, playing, speed).
+- **`markTextureUsed(image)`:** called from populate for every texture drawn; see [DEVELOPING: Animated textures](DEVELOPING.md#animated-textures-gif--webp--video).
 - **`getOrCreateClip(path, name)`:** audio clips.
 - **`clear(gpu)`:** retires every GPU image and bumps the generation.
 
-`TMeshPrimitives::makeBox`, `makePlane` and `makeUVSphere` build simple meshes. `boxAsset(gpu, assets, name, materialDesc)` registers a box with one material as a named asset (or returns the existing one), so mesh components using it save and load by name.
+`TMeshPrimitives::makeBox`, `makePlane` and `makeUVSphere` build simple meshes. `boxAsset(gpu, assets, name, materialDesc)` and `sphereAsset(...)` register a box or sphere with one material as a named asset (or return the existing one), so mesh components using it save and load by name.
 
 ## 11. Rendering
 
@@ -416,11 +436,11 @@ Both expose `generation()`, which bumps when contents are cleared or replaced. C
 
 ### Frame state
 
-`TFrameState` (`gpu/vulkan/TVkPass.hh`) is rebuilt every frame by `populate()` calls. It holds:
+`TFrameState` (`gpu/vulkan/TVkPass.hh`) is rebuilt every frame: `beginPopulate()` clears it, then every `populate()` appends. It holds:
 
 - camera matrices, `m_near` / `m_far`, `m_time` / `m_dt`
 - `m_drawCalls`, `m_instances` and `m_bones`
-- `m_lights` and `m_ambient`
+- `m_lights` and `m_ambient`; `m_shadowSlotsUsed` counts the shadow-map layers handed out (a system adding a shadowed light takes its layers from there)
 - `m_sprites`, `m_spriteBatches` and `m_shadowSpriteBatches`
 - `m_emitters`
 - `m_grade`, the optional scene color grade
@@ -468,8 +488,8 @@ Factor setters (`setBaseColorFactor`, ...) update the material's uniform buffer.
 
 `TMeshTechniqueId`:
 
-- **`Forward`:** PBR shading (`forward.vert` / `forward.frag`, skinned variants).
-- **`Ground`:** a cell-grid terrain shader (`ground.vert` / `ground.frag`). It reads a layer table and per-cell ids from the material's storage buffer and samples textures from the bindless table.
+- **`Forward`:** PBR shading (`forward.vert` / `forward.frag`, skinned variants), built in.
+- **Registered:** `renderer->registerMeshTechnique( TMeshTechniqueDesc{ name, vertSpv, fragSpv, skinnedVertSpv, opaque, blend } )` builds a game technique's pipelines (outside an open frame) and returns its id; the same name returns the same id, and `findMeshTechnique(name)` looks one up. Techniques share the forward layout: set 0 scene, set 1 material (storage data at binding 5), set 2 the bindless table.
 
 ### Bindless texture table
 
@@ -477,7 +497,7 @@ Factor setters (`setBaseColorFactor`, ...) update the material's uniform buffer.
 
 - `renderer->textureSlot(image)` returns a slot. Slot 0 is the default texture, which is also what you get when the table is full.
 - Freed slots are recycled once no frame in flight can read them.
-- Sprites, the ground technique and the canvas UI index this table.
+- Sprites, mesh techniques that index textures from data, and the canvas UI use this table.
 
 ### Sprites
 
@@ -487,9 +507,10 @@ Factor setters (`setBaseColorFactor`, ...) update the material's uniform buffer.
 |---|---|
 | `m_mode` | Billboard mode: `Spherical`, `Cylindrical` (upright) or `Fixed`. |
 | `m_size`, `m_color`, `m_uvMin` / `m_uvMax`, `m_rotation` | Quad size, tint, UV range and rotation. |
+| `m_flipbook` | Sheet animation: `m_columns` × `m_rows` frames over the UV range, `m_frameCount` of them (0 = off) at `m_fps`, looping or holding the last; `m_phase` offsets the clock. Computed from the frame clock, so it stops while paused. |
 | `m_pivot` | Point of the quad placed on the node position, in billboard space: `(0.5, 0.5)` centre (default), `(0.5, 0)` bottom centre for things standing on the ground. Rotation turns about it; shadows start at the quad's base. |
 | `m_alphaMode` | `Cutout` (depth-written, drawn with opaques, alpha-to-coverage under MSAA) or `Blend` (sorted, no depth write). |
-| `m_shadowMode` | `None`, `Upright` (a card turned to the light), `AsRendered` or `Contact` (round shadow at the base). |
+| `m_shadowMode` | `None`, `Upright` (a card turned to the light), `AsRendered` or `Contact` (round shadow at the base). The contact disc is cast by directional lights only; point and spot lights cast just the card, and an `Upright` card under a low point / spot light is squashed so its shadow length stays bounded (none when the light is at or below the feet). |
 | `m_emissive` | 0 = lit by ambient and clustered lights, 1 = fullbright. |
 | `m_static` | Puts the sprite in a uniform XZ grid, so only cells near the camera are visited each frame. Leave it false for moving sprites. |
 
@@ -517,7 +538,11 @@ Directional shadows use 4 cascades covering up to 280 view units (`util/math/TDi
 
 The post stack (`renderer->postStack()`) runs `TPostFog` (off by default), `TPostBloom` (dual Kawase), then `TPostTonemap`.
 
-Each effect derives from `TPostEffect` (`onResize`, `record`, `m_enabled`). Effects read `ctx.m_hdr`, write `ctx.m_hdrOther`, then call `swapHdr()`.
+Each effect derives from `TPostEffect` (`onResize`, `releaseTargets`, `record`, `m_enabled`). Effects read `ctx.m_hdr`, write `ctx.m_hdrOther`, then call `swapHdr()`. `add(effect)` inserts before the tonemap, which always runs last; `addBefore<T>(effect)` before the first effect of type `T`. An effect added after the stack was sized (game code, any time after `initGpu`) is sized at once.
+
+### Render hooks
+
+`renderer->addRenderHook( TRenderStage, unique_ptr<T> )` (`gpu/vulkan/renderer/TRenderHook.hh`, `T` derived from `TRenderHook`) records custom draws inside the forward pass, `AfterOpaque` (after opaque meshes and cutout sprites) or `AfterTransparent` (before the pass ends), and returns the hook as `T&`. `onTargetsChanged(TRenderTargetInfo, pipelinesChanged)` runs on add and whenever the targets change (formats `g_kHdrFormat` / `g_kDepthFormat`, sample count, extent, forward layout, scene set layout); `pipelinesChanged` is false when only the extent changed, so a hook rebuilds pipelines only on true. `record(cmd, TRenderHookCtx)` gets the frame index, frame state, scene set and extent. The renderer owns hooks until `removeRenderHook(hook)` (outside an open frame; waits for the device, then calls `destroy()`) or its own end, which calls `destroy()` too.
 
 `TPostTonemap` applies exposure, an ACES-fitted curve, then lift/gamma/gain, contrast, saturation and tint, then a vignette.
 
@@ -540,7 +565,7 @@ Backends:
   - `registerTexture()` exposes Vulkan images to ImGui.
 - **`TCanvasBackend`:** an immediate-mode canvas (`ui/canvas/TCanvas.hh`) in screen pixels with a top-left origin.
   - Drawing calls: `rect`, `image`, `imageRotated`, `nineSlice` and `text`.
-  - `TFont::load(gpu, path, pixelHeight)` bakes ASCII 32..127 from a TTF.
+  - `TFont::load(gpu, path, pixelHeight, ranges = g_kLatinDefault)` bakes the given code point ranges from a TTF (default: printable Basic Latin, Latin-1 and Latin Extended-A, so č, š, ž) into a 512 atlas that doubles up to 2048 as needed. Text is UTF-8; code points the font lacks advance like a space, and the load log reports how many were missing.
   - Textures come from the bindless table, so a frame is a single draw call.
   - Images must be released through `TVkGpu::retire`.
 
@@ -588,16 +613,27 @@ Bodies:
 - **Kinematic** bodies follow their node.
 - **Colliders with no rigid body** are static.
 
+Forces follow the per-frame rule in [DEVELOPING: Physics](DEVELOPING.md#forces-per-frame). Each step first calls `fixedUpdate` on every system.
+
 Colliders (`TColliderComponent`):
 
 - **Shapes:** `Sphere`, `Box` (oriented), `Capsule` and `Cylinder`. Sizes are local and scaled by the node's world scale.
-- **Filtering:** `m_layer` / `m_mask` bits (`TPhysicsLayer::g_default`, `g_static`, `g_dynamic`, `g_player`, `g_trigger`, `g_projectile`, `g_all`). Two colliders interact only if each one's layer is in the other's mask.
-- **Triggers:** `m_isTrigger` makes the collider report overlaps without a collision response. `m_onOverlap(self, other, phase)` receives `Enter`, `Stay` and `Exit`; `setOverlapListener` gets every pair.
+- **Filtering:** `m_layer` / `m_mask` bits. Two colliders interact only if each one's layer is in the other's mask. The engine defines `TPhysicsLayer::g_default` (bit 0) and `g_all`; games define bits with `TPhysicsLayer::bit(n)` and name them for the inspector with `TPhysicsLayerNames::get().setName(layerBit, name)` (a single-bit mask; `name(layerBit)` reads it).
+- **Events:** `m_onCollision(const TCollisionEvent&)` receives `TCollisionPhase::Enter`, `Stay` and `Exit` with the other node, a trigger flag, and the contact normal (toward the receiver) and point. Trigger overlaps always report; `m_isTrigger` also skips the collision response. Solid contacts report when either collider sets `m_reportContacts`. `addCollisionListener(fn)` returns a `TCollisionListenerId` for `removeCollisionListener(id)`; listeners see every reported pair, and may add or remove listeners from inside a callback (an added one sees the next event).
+
+Queries:
+
+- **`raycast(ray, maxDist, mask, ignore)`:** nearest hit (node, collider, point, normal, distance). Triggers count; colliders containing the ray origin, and `ignore`, do not. Statics are walked through the grid along the ray, movers tested at their simulated pose.
+- **`overlapSphere(center, radius, mask)`:** colliders overlapping the sphere, as a span into a buffer the next call reuses.
+- Both see static colliders as of the last physics update.
+
+The shape maths (narrowphase and ray tests) is in `systems/physics/TPhysicsShapes.hh` (`Tomos::PhysicsShapes`).
 
 Broadphase:
 
-- **Movers** go into a per-step spatial hash (`m_broadphaseCellSize`, default 2).
-- **Statics** sit in a cached 8-unit grid that is rebuilt only when a static collider is added, removed, moved or resized. Static pairs are never tested against each other.
+- **Movers** go into a per-step spatial hash (`m_broadphaseCellSize`, default 2). Queries keep a cached list of them.
+- **Statics** sit in a cached 8-unit grid that is rebuilt only when a static collider is cached for the first time, removed, moved, resized or turned into a mover; its cells keep their capacity. Static pairs are never tested against each other.
+- **Reported pairs** persist across steps: a pair enters once, stays while each step sees it and exits on the first step that does not, so steady contact allocates nothing.
 - **Oversized colliders:** any collider spanning more than `m_maxBroadphaseCellRefs` cells is paired with everything.
 
 `TSpringComponent` joins its node (A) to `m_other` or to `m_worldAnchor`, with optional local offsets. A negative rest length means "use the distance at the first step".
@@ -622,17 +658,24 @@ Skinned meshes compute bone matrices in `TMeshSystem::lateUpdate`, up to 128 bon
 
 ## 15. Audio
 
-`TAudioSystem` uses miniaudio with a single listener. The listener follows the active camera in `lateUpdate`, with Y up.
+`TAudioDevice` (`systems/audio/TAudioDevice.hh`, `app.audio()`) owns the miniaudio engine, a decoded-clip cache by path, the mix buses and every voice, so it all outlives scene switches.
 
-`TAudioComponent` fields and calls:
+- **Clips:** `preload(path)` decodes into the cache. `trimClips()` drops cached clips no live voice plays; `TSceneManager` calls it on every scene switch. While `setWarnOnDecode(true)` (the application sets it while the simulation plays) a decode on first use warns once.
+- **Buses:** `createBus(name, parent = g_kMasterBus)` (idempotent by name) returns a `TAudioBusId` (an enum class); `findBus`, `setBusVolume`, `busVolume`. Only the master bus exists by default; config `masterVolume` sets it.
+- **One-shots:** `playOneShot(clip, { position?, volume, pitch, bus })`, fire and forget; finished ones are reclaimed by `tick()` (once per frame from `TApplication`), and past `m_maxOneShots` (32) the oldest is cut. Positioned one-shots attenuate linearly like emitters.
+- **Streams:** `playStream(path, { volume, looping, bus })` returns a handle; streamed from disk and kept until `stop(handle)` or its end, across scene switches. `setVolume(handle)`, `isPlaying(handle)`.
+- **Listener:** `updateListener(position, forward, up)`; `TAudioSystem` drives it from the active camera in `lateUpdate`, with Y up.
+
+`TAudioSystem` plays the scene's emitters through the device. `TAudioComponent` fields and calls:
 
 | Member | Meaning |
 |---|---|
 | clip ref | A clip from the scene bag, by path and name. |
 | `m_volume`, `m_pitch` | Volume and pitch. |
-| `m_minDistance`, `m_maxDistance` | Attenuation range. |
+| `m_minDistance`, `m_maxDistance` | Linear attenuation range; the voice stops beyond it. |
 | `m_looping` | Loop playback. |
 | `m_spatial` | Positioned at the node, or 2D when false. |
+| `m_bus` | Bus name, empty for master; resolved when the component is registered. |
 | `m_playOnStart` | Start playing when the component starts. |
 | `play(restart)`, `stop()` | Playback control. |
 
@@ -648,11 +691,17 @@ Every query takes an optional `BlockFn`. When it returns true the input reads as
 
 `TActionMap` (`core/input/TActionMap.hh`) maps named actions to bindings:
 
-- **Bindings:** keys, mouse buttons, gamepad buttons and axes, and key pairs (`bindKeyAxis`).
-- **Contexts:** each binding belongs to a `TInputContext` (`Gameplay`, `UI` or `Any`); only bindings in the active context, plus `Any`, apply.
-- **Queries:** `down`, `pressed` and `value`. Digital bindings are OR'd; analog contributions are summed and clamped to [−1, 1].
+- **Actions:** `action(name)` returns a dense `TActionId` (an enum class), created on first use; `find(name)` only looks.
+- **Bindings:** `bindKey`, `bindMouseButton`, `bindGamepadButton`, `bindGamepadAxis` and `bindKeyAxis` (key pairs) by id. `bindings()` / `setBindings()` exchange a reflected `TActionBindings`, so bindings can live in a config section.
+- **Contexts:** a bit mask (`TInputContext::g_gameplay`, `g_ui`, `g_any`, game bits from `user(n)`); a binding applies while its contexts overlap `setActiveContexts(mask)`, so several can be active.
+- **Polling:** `poll(window)` once per frame samples every action; `setBlock(fn)` makes everything read as released while `fn` returns true. Edges follow the raw device state.
+- **Queries:** `down`, `pressed`, `released` and `value`, by id (O(1)) or by name. Digital bindings are OR'd; analog contributions are summed and clamped to [−1, 1].
 
-Window events (`core/events/`) reach layers through `onEvent`. Use `TEventDispatcher::dispatch<T>(fn)` to handle a specific type.
+Window events (`core/events/`) reach layers through `onEvent` (and systems / scripts while simulating). Use `TEventDispatcher::dispatch<T>(fn)` to handle a specific type. Besides close, resize, key, mouse and scroll there are `TCharEvent` (typed text, one code point), `TWindowFocusEvent`, `TFileDropEvent` (paths valid during dispatch) and `TGamepadConnectionEvent`. A game event derives from `TEventOf<TMyEvent>` (or `TEventOf<TMyEvent, TSomeBase>`), which supplies its type id (`staticType()`, no RTTI) and name; it still overrides `getCategoryFlags()` unless the base does, and is raised with `TApplication::get().dispatchEvent(e)`:
+
+```cpp
+class TMyEvent : public TEventOf<TMyEvent> { public: [[nodiscard]] int getCategoryFlags() const override { return static_cast<int>( TEventCategory::APPLICATION ); } };
+```
 
 ## 17. Utilities
 
@@ -663,7 +712,8 @@ Window events (`core/events/`) reach layers through `onEvent`. Use `TEventDispat
 | Time (`util/time/TTime.hh`) | `dt()` (0 while paused), `realDt()`, `elapsed()`, `fixedDt()` / `setFixedDt()`, `setPaused()`. |
 | Random (`util/random/TRandom.hh`) | Seeded value-type RNG: `nextInt`/`nextUInt` (inclusive), `nextFloat` ([min, max)), `nextBool(p)`, `shuffle`. `TRandom::global()` for unseeded use. Not thread-safe. |
 | Memory (`util/memory/`) | `TLevelStore` (per-scene node pool and component storage), `THandle` / `TNodeHandle`, `TArena`, and `TFrameAllocator` (`TFrameAllocator::get().arena()` with `TArenaAllocator<T>` for per-frame containers; invalid after the frame). |
-| Math (`util/math/`) | `TAABB` (`valid`, `invalid`, `expand`, `transformed`, `corners`), `extractFrustumPlanes`, `aabbIntersectsFrustum`, `sphereIntersectsFrustum`, `perspectiveVk` / `orthoVk` (Vulkan depth 0..1, Y flipped), `decomposeTRS`, CSM and point-shadow helpers. |
+| Math (`util/math/`) | `TAABB` (`valid`, `invalid`, `expand`, `transformed`, `corners`), `extractFrustumPlanes`, `aabbIntersectsFrustum`, `sphereIntersectsFrustum`, `perspectiveVk` / `orthoVk` (Vulkan depth 0..1, Y flipped), `decomposeTRS`, CSM and point-shadow helpers. `TRay`, `screenToWorldRay(viewProjInv, ndc)` and `worldToNdc(viewProj, p)` (Vulkan NDC), `rayAabb(ray, min, max)` (slab test: entry / exit distances); `TCameraSystem::screenRay(pixel, viewport)` / `worldToScreen` build on them. |
+| Strings (`util/hash/`, `util/text/`) | `TStringMap<V>`: `unordered_map<string, V>` with a transparent hash, so `find(string_view)` does not allocate. `decodeUtf8(text, pos)` reads one code point (U+FFFD for invalid bytes). |
 | Images (`util/image/TImageLoad.hh`) | `createSampledImageFromFile(gpu, path, filter, addr)`. |
 | Profiling (`util/profile/`, Debug only) | `TOMOS_PROFILE_SCOPE(name)`, GPU pass timestamps, frame analytics, and `TOMOS_HEAP_PROBE(label)` for heap growth inside a scope. |
 
@@ -686,6 +736,5 @@ From `gpu/TRenderLimits.hh` and related headers:
 | Particles | 65,536 |
 | Emitters | 64 |
 | Particle textures | 64 |
-| Ground layers | 32 |
 | Bones per skin / per frame | 128 / 16,384 |
 | Physics steps per frame | 8 |
