@@ -1,29 +1,20 @@
 #pragma once
 
 #include <glm/glm.hpp>
-#include <memory>
-#include <string>
 #include <unordered_map>
 
 #include "Tomos/systems/TSystem.hh"
 #include "Tomos/systems/audio/TAudioComponent.hh"
+#include "Tomos/systems/audio/TAudioDevice.hh"
 
 namespace Tomos
 {
     class TSceneNode;
-    class TAudioClip;
     class TCameraSystem;
 
-    // Listener follows the active camera at the start of lateUpdate (after computeTransforms).
     class TAudioSystem : public TTypedSystem<TAudioComponent>
     {
     public:
-        TAudioSystem();
-        ~TAudioSystem() override;
-
-        TAudioSystem( const TAudioSystem& )            = delete;
-        TAudioSystem& operator=( const TAudioSystem& ) = delete;
-
         void bind( const TSystemContext& p_ctx ) override;
 
         void componentCreated( TSceneNode& p_node, TComponent& p_component ) override;
@@ -31,37 +22,25 @@ namespace Tomos
 
         void lateUpdate( float p_dt ) override;
 
-        // Decode once into a shared cache (path-keyed). Safe to call repeatedly.
-        bool preload( const TAudioClip* p_clip );
-        bool preloadPath( const std::string& p_path );
-
-        // Forward = view direction (local -Z). Usually driven from the active camera.
-        void updateListener( const glm::vec3& p_position, const glm::vec3& p_forward, const glm::vec3& p_up );
-
-        void                setMasterVolume( float p_volume );
-        [[nodiscard]] float masterVolume() const { return m_masterVolume; }
-
-        [[nodiscard]] bool isReady() const { return m_ready; }
-
     private:
-        struct TVoice;
-        struct TCachedClip;
+        struct TEmitter
+        {
+            TSceneNode*  m_node = nullptr;
+            TVoiceHandle m_voice{};
+            TAudioBusId  m_bus         = g_kMasterBus;
+            bool         m_spatialized = false;
+            bool         m_started     = false;
+        };
 
+        void stopVoice( TEmitter& p_emitter );
+        bool ensureVoice( const TAudioComponent& p_comp, TEmitter& p_emitter );
         void syncListenerFromCamera();
-        void destroyVoice( TAudioComponent* p_comp );
-        bool ensureVoice( TAudioComponent* p_comp );
-        void syncVoiceParams( TAudioComponent* p_comp, TSceneNode* p_node );
-        void clearClipCache();
 
-        std::unordered_map<TAudioComponent*, TSceneNode*>             m_emitters;
-        std::unordered_map<TAudioComponent*, std::unique_ptr<TVoice>> m_voices;
-        std::unordered_map<std::string, std::unique_ptr<TCachedClip>> m_clipCache;
+        std::unordered_map<TAudioComponent*, TEmitter> m_emitters;
 
-        TCameraSystem* m_cameras      = nullptr;
-        void*          m_engine       = nullptr;
-        bool           m_ready        = false;
-        float          m_masterVolume = 1.0f;
-        glm::vec3      m_listenerPos{};
+        TAudioDevice*  m_audio   = nullptr;
+        TCameraSystem* m_cameras = nullptr;
+        glm::vec3      m_listenerPos{ 0.0f };
         bool           m_hasListener = false;
     };
 }  // namespace Tomos

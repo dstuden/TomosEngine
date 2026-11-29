@@ -13,7 +13,6 @@
 #include "Tomos/systems/asset/TAssetSystem.hh"
 #include "Tomos/systems/asset/TAssetLoadQueue.hh"
 #include "Tomos/systems/audio/TAudioComponent.hh"
-#include "Tomos/systems/audio/TAudioSystem.hh"
 #include "Tomos/systems/mesh/TMeshComponent.hh"
 #include "Tomos/systems/particle/TParticleEmitterComponent.hh"
 #include "Tomos/systems/sprite/TSpriteComponent.hh"
@@ -179,7 +178,7 @@ namespace Tomos
         {
             if ( p_ctx.m_bag == nullptr || p_ctx.m_scene == nullptr ) return false;
             TAudioClip* clip = p_ctx.m_bag->getOrCreateClip( p_path );
-            p_ctx.m_scene->ecs().getSystem<TAudioSystem>().preload( clip );
+            if ( clip != nullptr ) ( void ) TApplication::get().audio().preload( clip->m_path );
             if ( auto* existing = p_node.findComponent<TAudioComponent>() )
             {
                 existing->m_clipRef = TBagAudioRef{ p_path, clip != nullptr ? clip->m_name : std::string{} };

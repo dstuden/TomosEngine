@@ -68,12 +68,14 @@ namespace Tomos
             cfg.m_windowHeight = p_props.m_height;
         }
 
+        m_audioDevice.setBusVolume( g_kMasterBus, cfg.m_masterVolume );
+
         const TWindowProps winProps{ static_cast<const std::string&>( cfg.m_windowTitle ), cfg.m_windowWidth, cfg.m_windowHeight, p_props.m_aspectRatio };
 
         m_window = std::make_unique<TWindow>( winProps );
-        m_window->setEventCallback( [ this ]( TEvent& p_event ) { onEvent( p_event ); } );
+        m_window->setEventCallback( [ this ]( TEvent& p_event ) { dispatchEvent( p_event ); } );
 
-        const TWindowMode mode = TWindow::windowModeFromString( cfg.m_windowMode );
+        const TWindowMode mode = cfg.m_windowMode;
         if ( mode != TWindowMode::Windowed )
         {
             m_window->setWindowMode( mode );
@@ -97,7 +99,7 @@ namespace Tomos
     void TApplication::initGpu( bool p_validation )
     {
         m_gpu = std::make_unique<TVkGpu>( m_window->getNativeWindow(), p_validation, static_cast<unsigned int>( config().m_msaa ) );
-        m_gpu->setSwapchainPresentPolicy( TVkGpu::presentPolicyFromString( static_cast<const std::string&>( config().m_presentMode ) ) );
+        m_gpu->setSwapchainPresentPolicy( config().m_presentMode );
         m_assetLoadQueue.setGpu( m_gpu.get() );
     }
 
@@ -131,6 +133,7 @@ namespace Tomos
                 }
 
                 m_sceneManager.switchPoint();
+                m_audioDevice.setWarnOnDecode( m_sceneManager.isSimulationPlaying() );
 
                 {
                     TOMOS_PROFILE_SCOPE( "App.AssetQueue" );
@@ -182,6 +185,7 @@ namespace Tomos
                 }
 
                 m_window->onUpdate();
+                m_audioDevice.tick();
             }
 
 #if TOMOS_DEBUG
@@ -211,7 +215,7 @@ namespace Tomos
         }
     }
 
-    void TApplication::onEvent( TEvent& p_event )
+    void TApplication::dispatchEvent( TEvent& p_event )
     {
         TEventDispatcher dispatcher( p_event );
         dispatcher.dispatch<TWindowCloseEvent>( [ this ]( TWindowCloseEvent& p_e ) { return onWindowClose( p_e ); } );

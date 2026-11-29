@@ -26,6 +26,8 @@ namespace Tomos
         bool m_spatial     = true;
         bool m_playOnStart = false;
 
+        std::string m_bus;
+
         TOMOS_ANN( Reflect::Skip{} ) const TAudioClip* m_clip = nullptr;
         TOMOS_ANN( Reflect::Skip{} ) bool m_playing           = false;
         TOMOS_ANN( Reflect::Skip{} ) bool m_restart           = false;
