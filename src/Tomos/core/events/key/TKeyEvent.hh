@@ -16,31 +16,39 @@ namespace Tomos
         int m_keyCode;
     };
 
-    class TKeyPressedEvent : public TKeyEvent
+    class TKeyPressedEvent : public TEventOf<TKeyPressedEvent, TKeyEvent>
     {
     public:
-        TKeyPressedEvent( int p_keyCode, int p_repeatCount ) : TKeyEvent( p_keyCode ), m_repeatCount( p_repeatCount ) {}
+        TKeyPressedEvent( int p_keyCode, int p_repeatCount ) : TEventOf( p_keyCode ), m_repeatCount( p_repeatCount ) {}
 
         [[nodiscard]] inline int getRepeatCount() const { return m_repeatCount; }
 
-        [[nodiscard]] TEventType  getEventType() const override { return TEventType::KEY_PRESSED; }
-        static TEventType         getStaticType() { return TEventType::KEY_PRESSED; }
-        [[nodiscard]] const char* getName() const override { return "TKeyPressedEvent"; }
         [[nodiscard]] std::string toString() const override;
 
     protected:
         int m_repeatCount;
     };
 
-    class TKeyReleasedEvent : public TKeyEvent
+    class TKeyReleasedEvent : public TEventOf<TKeyReleasedEvent, TKeyEvent>
     {
     public:
-        explicit TKeyReleasedEvent( int p_keyCode ) : TKeyEvent( p_keyCode ) {}
+        explicit TKeyReleasedEvent( int p_keyCode ) : TEventOf( p_keyCode ) {}
 
-        [[nodiscard]] TEventType  getEventType() const override { return TEventType::KEY_RELEASED; }
-        static TEventType         getStaticType() { return TEventType::KEY_RELEASED; }
-        [[nodiscard]] const char* getName() const override { return "TKeyReleasedEvent"; }
         [[nodiscard]] std::string toString() const override;
+    };
+
+    class TCharEvent : public TEventOf<TCharEvent>
+    {
+    public:
+        explicit TCharEvent( char32_t p_codepoint ) : m_codepoint( p_codepoint ) {}
+
+        [[nodiscard]] char32_t codepoint() const { return m_codepoint; }
+
+        [[nodiscard]] int getCategoryFlags() const override { return static_cast<int>( TEventCategory::KEYBOARD ) | static_cast<int>( TEventCategory::INPUT ); }
+        [[nodiscard]] std::string toString() const override;
+
+    private:
+        char32_t m_codepoint;
     };
 
 }  // namespace Tomos

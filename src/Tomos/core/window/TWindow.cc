@@ -4,6 +4,7 @@
 #include <format>
 #include <stb/stb_image.h>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "Tomos/core/events/application/TApplicationEvent.hh"
@@ -11,7 +12,6 @@
 #include "Tomos/core/events/mouse/TMouseEvent.hh"
 #include "Tomos/util/logger/TLogger.hh"
 #include "Tomos/util/path/TPath.hh"
-#include "Tomos/util/reflect/TReflectEnum.hh"
 
 namespace Tomos
 {
@@ -37,12 +37,13 @@ namespace Tomos
         }
     }  // namespace
 
-    TWindowMode TWindow::windowModeFromString( const std::string& p_s )
-    {
-        return Reflect::enumParseLowerOr<TWindowMode>( p_s, TWindowMode::Windowed );
-    }
+    TWindow* TWindow::g_sInstance = nullptr;
 
-    const char* TWindow::windowModeToString( TWindowMode p_mode ) { return Reflect::enumNameLowerOr( p_mode, "windowed" ).data(); }
+    void TWindow::emit( GLFWwindow* p_window, TEvent& p_event )
+    {
+        const TWindowData& data = *static_cast<TWindowData*>( glfwGetWindowUserPointer( p_window ) );
+        if ( data.m_eventCallback ) data.m_eventCallback( p_event );
+    }
 
     void TWindow::setDefaultWindowIcon()
     {
@@ -123,40 +124,37 @@ namespace Tomos
                                             data.m_fbHeight   = p_height;
 
                                             TWindowResizeEvent event( p_width, p_height );
-                                            if ( data.m_eventCallback ) data.m_eventCallback( event );
+                                            emit( p_window, event );
                                         } );
 
         glfwSetWindowCloseCallback( m_window,
                                     []( GLFWwindow* p_window )
                                     {
-                                        TWindowData&      data = *static_cast<TWindowData*>( glfwGetWindowUserPointer( p_window ) );
                                         TWindowCloseEvent event;
-                                        data.m_eventCallback( event );
+                                        emit( p_window, event );
                                     } );
 
         glfwSetKeyCallback( m_window,
                             []( GLFWwindow* p_window, int p_key, int p_scancode, int p_action, int p_mods )
                             {
-                                TWindowData& data = *static_cast<TWindowData*>( glfwGetWindowUserPointer( p_window ) );
-
                                 switch ( p_action )
                                 {
                                     case GLFW_PRESS:
                                     {
                                         TKeyPressedEvent event( p_key, 0 );
-                                        data.m_eventCallback( event );
+                                        emit( p_window, event );
                                         break;
                                     }
                                     case GLFW_RELEASE:
                                     {
                                         TKeyReleasedEvent event( p_key );
-                                        data.m_eventCallback( event );
+                                        emit( p_window, event );
                                         break;
                                     }
                                     case GLFW_REPEAT:
                                     {
                                         TKeyPressedEvent event( p_key, 1 );
-                                        data.m_eventCallback( event );
+                                        emit( p_window, event );
                                         break;
                                     }
                                 }
@@ -165,20 +163,18 @@ namespace Tomos
         glfwSetMouseButtonCallback( m_window,
                                     []( GLFWwindow* p_window, int p_button, int p_action, int p_mods )
                                     {
-                                        TWindowData& data = *static_cast<TWindowData*>( glfwGetWindowUserPointer( p_window ) );
-
                                         switch ( p_action )
                                         {
                                             case GLFW_PRESS:
                                             {
                                                 TMouseButtonPressedEvent event( p_button );
-                                                data.m_eventCallback( event );
+                                                emit( p_window, event );
                                                 break;
                                             }
                                             case GLFW_RELEASE:
                                             {
                                                 TMouseButtonReleasedEvent event( p_button );
-                                                data.m_eventCallback( event );
+                                                emit( p_window, event );
                                                 break;
                                             }
                                         }
@@ -187,26 +183,54 @@ namespace Tomos
         glfwSetScrollCallback( m_window,
                                []( GLFWwindow* p_window, double p_xOffset, double p_yOffset )
                                {
-                                   TWindowData& data = *static_cast<TWindowData*>( glfwGetWindowUserPointer( p_window ) );
-
                                    TMouseScrolledEvent event( p_xOffset, p_yOffset );
-                                   data.m_eventCallback( event );
+                                   emit( p_window, event );
                                } );
 
         glfwSetCursorPosCallback( m_window,
                                   []( GLFWwindow* p_window, double p_xPos, double p_yPos )
                                   {
-                                      TWindowData& data = *static_cast<TWindowData*>( glfwGetWindowUserPointer( p_window ) );
-
                                       TMouseMovedEvent event( p_xPos, p_yPos );
-                                      data.m_eventCallback( event );
+                                      emit( p_window, event );
                                   } );
+
+        glfwSetCharCallback( m_window,
+                             []( GLFWwindow* p_window, unsigned int p_codepoint )
+                             {
+                                 TCharEvent event( static_cast<char32_t>( p_codepoint ) );
+                                 emit( p_window, event );
+                             } );
+
+        glfwSetWindowFocusCallback( m_window,
+                                    []( GLFWwindow* p_window, int p_focused )
+                                    {
+                                        TWindowFocusEvent event( p_focused == GLFW_TRUE );
+                                        emit( p_window, event );
+                                    } );
+
+        glfwSetDropCallback( m_window,
+                             []( GLFWwindow* p_window, int p_count, const char** p_paths )
+                             {
+                                 const std::vector<std::string_view> paths( p_paths, p_paths + p_count );
+                                 TFileDropEvent                      event( paths );
+                                 emit( p_window, event );
+                             } );
+
+        g_sInstance = this;
+        glfwSetJoystickCallback(
+                []( int p_joystick, int p_event )
+                {
+                    if ( g_sInstance == nullptr ) return;
+                    TGamepadConnectionEvent event( p_joystick, p_event == GLFW_CONNECTED );
+                    emit( g_sInstance->m_window, event );
+                } );
     }
 
     TWindow::~TWindow() { shutdown(); }
 
     void TWindow::shutdown()
     {
+        if ( g_sInstance == this ) g_sInstance = nullptr;
         glfwDestroyWindow( m_window );
         glfwTerminate();
     }

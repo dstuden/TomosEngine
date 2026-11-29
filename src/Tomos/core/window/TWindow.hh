@@ -7,16 +7,10 @@
 #include <utility>
 
 #include "Tomos/core/events/TEvent.hh"
+#include "Tomos/core/window/TWindowMode.hh"
 
 namespace Tomos
 {
-    enum class TWindowMode
-    {
-        Windowed,
-        Borderless,
-        Exclusive,
-    };
-
     struct TWindowProps
     {
         std::string  m_title{};
@@ -73,14 +67,15 @@ namespace Tomos
         [[nodiscard]] int windowedWidth() const { return m_windowedW; }
         [[nodiscard]] int windowedHeight() const { return m_windowedH; }
 
-        static TWindowMode        windowModeFromString( const std::string& p_s );
-        static const char*        windowModeToString( TWindowMode p_mode );
-
     private:
+        static void emit( GLFWwindow* p_window, TEvent& p_event );
+
         void setDefaultWindowIcon();
         void applyWindowMode( TWindowMode p_mode );
         void syncCachedSizes();
         void storeWindowedGeom();
+
+        static TWindow* g_sInstance;
 
         GLFWwindow* m_window{};
 

@@ -2,7 +2,7 @@
 
 #include <memory>
 #include <stdexcept>
-#include <string>
+#include <string_view>
 #include <utility>
 
 #include "Tomos/systems/TComponent.hh"
@@ -30,7 +30,7 @@ namespace Tomos
             return std::make_unique<TScriptComponent>( std::make_unique<T>( std::forward<Args>( p_args )... ) );
         }
 
-        [[nodiscard]] static std::unique_ptr<TScriptComponent> makeFromType( const std::string& p_typeName )
+        [[nodiscard]] static std::unique_ptr<TScriptComponent> makeFromType( std::string_view p_typeName )
         {
             auto script = TScriptRegistry::get().create( p_typeName );
             if ( script == nullptr ) return nullptr;
@@ -44,7 +44,7 @@ namespace Tomos
         [[nodiscard]] TScript&       script() { return *m_script; }
         [[nodiscard]] const TScript& script() const { return *m_script; }
 
-        [[nodiscard]] std::string typeName() const { return std::string( m_script->typeName() ); }
+        [[nodiscard]] std::string_view typeName() const { return m_script->typeName(); }
 
     private:
         std::unique_ptr<TScript> m_script;

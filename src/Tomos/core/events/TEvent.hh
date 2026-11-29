@@ -1,22 +1,19 @@
 #pragma once
 
+#include <concepts>
 #include <functional>
 #include <string>
 
+#if defined( __cpp_impl_reflection ) && __cpp_impl_reflection >= 202400L
+#include <meta>
+#endif
+
 namespace Tomos
 {
-    enum class TEventType
-    {
-        NONE = 0,
-        WINDOW_CLOSE,
-        WINDOW_RESIZE,
-        KEY_PRESSED,
-        KEY_RELEASED,
-        MOUSE_BUTTON_PRESSED,
-        MOUSE_BUTTON_RELEASED,
-        MOUSE_MOVED,
-        MOUSE_SCROLLED
-    };
+    using TEventTypeId = const void*;
+
+    template<class T>
+    inline constexpr char g_eventTypeTag = 0;
 
     enum class TEventCategory
     {
@@ -33,15 +30,13 @@ namespace Tomos
         friend class TEventDispatcher;
 
     public:
-        [[nodiscard]] virtual TEventType getEventType() const = 0;
+        [[nodiscard]] virtual TEventTypeId type() const = 0;
 
         [[nodiscard]] virtual int getCategoryFlags() const = 0;
 
         [[nodiscard]] virtual const char* getName() const = 0;
 
         [[nodiscard]] virtual std::string toString() const;
-
-        static TEventType getStaticType() { return TEventType::NONE; }
 
         [[nodiscard]] bool isInCategory( TEventCategory p_category ) const { return getCategoryFlags() & static_cast<int>( p_category ); }
 
@@ -51,6 +46,26 @@ namespace Tomos
 
     protected:
         bool m_handled = false;
+    };
+
+    template<class Derived, class Base = TEvent>
+        requires std::derived_from<Base, TEvent>
+    class TEventOf : public Base
+    {
+    public:
+        using Base::Base;
+
+        [[nodiscard]] static constexpr TEventTypeId staticType() { return &g_eventTypeTag<Derived>; }
+        [[nodiscard]] TEventTypeId                  type() const final { return staticType(); }
+
+        [[nodiscard]] const char* getName() const final
+        {
+#if defined( __cpp_impl_reflection ) && __cpp_impl_reflection >= 202400L
+            return std::define_static_string( std::meta::identifier_of( ^^Derived ) );
+#else
+            return "TEvent";
+#endif
+        }
     };
 
     class TEventDispatcher
@@ -64,7 +79,7 @@ namespace Tomos
         template<typename T>
         bool dispatch( const TEventFn<T>& p_func )
         {
-            if ( m_event.getEventType() == T::getStaticType() )
+            if ( m_event.type() == T::staticType() )
             {
                 // Always invoke the handler; OR so a prior true is not cleared by false.
                 m_event.m_handled |= p_func( *static_cast<T*>( &m_event ) );

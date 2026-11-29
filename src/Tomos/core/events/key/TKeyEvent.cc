@@ -1,5 +1,7 @@
 #include "TKeyEvent.hh"
 
+#include <cstdint>
+#include <format>
 #include <sstream>
 
 namespace Tomos
@@ -19,4 +21,6 @@ namespace Tomos
         ss << "TKeyReleasedEvent: " << m_keyCode;
         return ss.str();
     }
+
+    std::string TCharEvent::toString() const { return std::format( "TCharEvent: U+{:04X}", static_cast<uint32_t>( m_codepoint ) ); }
 }  // namespace Tomos

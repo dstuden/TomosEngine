@@ -4,7 +4,7 @@
 
 namespace Tomos
 {
-    class TMouseMovedEvent : public TEvent
+    class TMouseMovedEvent : public TEventOf<TMouseMovedEvent>
     {
     public:
         TMouseMovedEvent( double p_x, double p_y ) : m_x( p_x ), m_y( p_y ) {}
@@ -12,18 +12,14 @@ namespace Tomos
         [[nodiscard]] inline double getX() const { return m_x; }
         [[nodiscard]] inline double getY() const { return m_y; }
 
-        [[nodiscard]] TEventType getEventType() const override { return TEventType::MOUSE_MOVED; }
-        [[nodiscard]] int        getCategoryFlags() const override;
-
-        static TEventType         getStaticType() { return TEventType::MOUSE_MOVED; }
-        [[nodiscard]] const char* getName() const override { return "TMouseMovedEvent"; }
+        [[nodiscard]] int         getCategoryFlags() const override;
         [[nodiscard]] std::string toString() const override;
 
     private:
         double m_x, m_y;
     };
 
-    class TMouseScrolledEvent : public TEvent
+    class TMouseScrolledEvent : public TEventOf<TMouseScrolledEvent>
     {
     public:
         TMouseScrolledEvent( double p_xOffset, double p_yOffset ) : m_xOffset( p_xOffset ), m_yOffset( p_yOffset ) {}
@@ -31,11 +27,7 @@ namespace Tomos
         [[nodiscard]] inline double getXOffset() const { return m_xOffset; }
         [[nodiscard]] inline double getYOffset() const { return m_yOffset; }
 
-        [[nodiscard]] TEventType getEventType() const override { return TEventType::MOUSE_SCROLLED; }
-        [[nodiscard]] int        getCategoryFlags() const override;
-
-        static TEventType         getStaticType() { return TEventType::MOUSE_SCROLLED; }
-        [[nodiscard]] const char* getName() const override { return "TMouseScrolledEvent"; }
+        [[nodiscard]] int         getCategoryFlags() const override;
         [[nodiscard]] std::string toString() const override;
 
     protected:
@@ -55,25 +47,19 @@ namespace Tomos
         int m_button;
     };
 
-    class TMouseButtonPressedEvent : public TMouseButtonEvent
+    class TMouseButtonPressedEvent : public TEventOf<TMouseButtonPressedEvent, TMouseButtonEvent>
     {
     public:
-        explicit TMouseButtonPressedEvent( int p_button ) : TMouseButtonEvent( p_button ) {}
+        explicit TMouseButtonPressedEvent( int p_button ) : TEventOf( p_button ) {}
 
-        [[nodiscard]] TEventType  getEventType() const override { return TEventType::MOUSE_BUTTON_PRESSED; }
-        static TEventType         getStaticType() { return TEventType::MOUSE_BUTTON_PRESSED; }
-        [[nodiscard]] const char* getName() const override { return "TMouseButtonPressedEvent"; }
         [[nodiscard]] std::string toString() const override;
     };
 
-    class TMouseButtonReleasedEvent : public TMouseButtonEvent
+    class TMouseButtonReleasedEvent : public TEventOf<TMouseButtonReleasedEvent, TMouseButtonEvent>
     {
     public:
-        explicit TMouseButtonReleasedEvent( int p_button ) : TMouseButtonEvent( p_button ) {}
+        explicit TMouseButtonReleasedEvent( int p_button ) : TEventOf( p_button ) {}
 
-        [[nodiscard]] TEventType  getEventType() const override { return TEventType::MOUSE_BUTTON_RELEASED; }
-        static TEventType         getStaticType() { return TEventType::MOUSE_BUTTON_RELEASED; }
-        [[nodiscard]] const char* getName() const override { return "TMouseButtonReleasedEvent"; }
         [[nodiscard]] std::string toString() const override;
     };
 
