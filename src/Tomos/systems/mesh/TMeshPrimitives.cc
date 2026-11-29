@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <glm/gtc/constants.hpp>
 #include <limits>
+#include <string>
 #include <vector>
 
 #include "Tomos/gpu/vulkan/TVkBuffer.hh"
@@ -168,19 +170,34 @@ namespace Tomos::TMeshPrimitives
         return mesh;
     }
 
-    TGpuAsset* boxAsset( TVkGpu& p_gpu, TAssetSystem& p_assets, const std::string& p_name, const TVkMaterialDesc& p_material )
+    namespace
     {
-        if ( TGpuAsset* existing = p_assets.maybeGetAsset( p_name ) ) return existing;
+        template<std::invocable<TVkGpu&> MakeMesh>
+        TGpuAsset* singleMeshAsset( TVkGpu& p_gpu, TAssetSystem& p_assets, std::string_view p_name, const TVkMaterialDesc& p_material, MakeMesh&& p_makeMesh )
+        {
+            const std::string name( p_name );
+            if ( TGpuAsset* existing = p_assets.maybeGetAsset( name ) ) return existing;
 
-        TVkMaterialDesc material = p_material;
-        if ( material.m_baseTexture == nullptr ) material.m_baseTexture = &p_gpu.defaultTexture();
+            TVkMaterialDesc material = p_material;
+            if ( material.m_baseTexture == nullptr ) material.m_baseTexture = &p_gpu.defaultTexture();
 
-        auto asset    = std::make_unique<TGpuAsset>();
-        asset->m_name = p_name;
-        asset->m_meshes.push_back( makeBox( p_gpu ) );
-        asset->m_materials.push_back( p_gpu.createMaterial( material ) );
-        TGpuAsset* registered = p_assets.registerAsset( asset, &p_gpu );
-        if ( registered == nullptr ) p_assets.discardUnregistered( std::move( asset ), &p_gpu );
-        return registered;
+            auto asset    = std::make_unique<TGpuAsset>();
+            asset->m_name = name;
+            asset->m_meshes.push_back( p_makeMesh( p_gpu ) );
+            asset->m_materials.push_back( p_gpu.createMaterial( material ) );
+            TGpuAsset* registered = p_assets.registerAsset( asset, &p_gpu );
+            if ( registered == nullptr ) p_assets.discardUnregistered( std::move( asset ), &p_gpu );
+            return registered;
+        }
+    }  // namespace
+
+    TGpuAsset* boxAsset( TVkGpu& p_gpu, TAssetSystem& p_assets, std::string_view p_name, const TVkMaterialDesc& p_material )
+    {
+        return singleMeshAsset( p_gpu, p_assets, p_name, p_material, []( TVkGpu& p_g ) { return makeBox( p_g ); } );
+    }
+
+    TGpuAsset* sphereAsset( TVkGpu& p_gpu, TAssetSystem& p_assets, std::string_view p_name, const TVkMaterialDesc& p_material )
+    {
+        return singleMeshAsset( p_gpu, p_assets, p_name, p_material, []( TVkGpu& p_g ) { return makeUVSphere( p_g ); } );
     }
 }  // namespace Tomos::TMeshPrimitives

@@ -5,6 +5,7 @@
 
 #include "Tomos/gpu/vulkan/TVkImage.hh"
 #include "Tomos/ui/canvas/TFont.hh"
+#include "Tomos/util/text/TUtf8.hh"
 
 namespace Tomos
 {
@@ -168,11 +169,12 @@ namespace Tomos
         float       penX     = p_x;
         const float baseline = p_y + p_font.ascent() * scale;
 
-        for ( unsigned char ch : p_text )
+        for ( size_t pos = 0; pos < p_text.size(); )
         {
-            if ( ch < 32 ) continue;
+            const char32_t cp = decodeUtf8( p_text, pos );
+            if ( cp < 32 ) continue;
 
-            const TFont::Glyph* g = p_font.glyph( static_cast<int>( ch ) );
+            const TFont::Glyph* g = p_font.glyph( cp );
             if ( g == nullptr )
             {
                 penX += p_font.fallbackAdvance() * scale;

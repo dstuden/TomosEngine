@@ -22,6 +22,7 @@
 #include "Tomos/ui/editor/TDebugDraw.hh"
 #include "Tomos/util/math/TDecompose.hh"
 #include "Tomos/util/math/TFrustum.hh"
+#include "Tomos/util/math/TRay.hh"
 
 namespace Tomos
 {
@@ -72,32 +73,6 @@ namespace Tomos
             }
         }
 
-        bool rayAabb( const glm::vec3& p_origin, const glm::vec3& p_dir, const TAABB& p_box, float& p_t )
-        {
-            float tmin = 0.0f;
-            float tmax = std::numeric_limits<float>::max();
-            for ( int i = 0; i < 3; ++i )
-            {
-                const float o    = p_origin[ i ];
-                const float d    = p_dir[ i ];
-                const float bmin = p_box.m_min[ i ];
-                const float bmax = p_box.m_max[ i ];
-                if ( std::abs( d ) < 1e-8f )
-                {
-                    if ( o < bmin || o > bmax ) return false;
-                    continue;
-                }
-                float t1 = ( bmin - o ) / d;
-                float t2 = ( bmax - o ) / d;
-                if ( t1 > t2 ) std::swap( t1, t2 );
-                tmin = std::max( tmin, t1 );
-                tmax = std::min( tmax, t2 );
-                if ( tmin > tmax ) return false;
-            }
-            p_t = tmin;
-            return tmax >= 0.0f;
-        }
-
         void gatherPickable( TSceneNode& p_node, std::vector<std::pair<TSceneNode*, TAABB>>& p_out )
         {
             TAABB box;
@@ -129,14 +104,7 @@ namespace Tomos
                 return;
             }
 
-            const float ndcX = u * 2.0f - 1.0f;
-            const float ndcY = v * 2.0f - 1.0f;
-
-            const glm::vec4 nearH = p_state.m_viewProjInv * glm::vec4( ndcX, ndcY, 0.0f, 1.0f );
-            const glm::vec4 farH  = p_state.m_viewProjInv * glm::vec4( ndcX, ndcY, 1.0f, 1.0f );
-            const glm::vec3 nearP = glm::vec3( nearH ) / nearH.w;
-            const glm::vec3 farP  = glm::vec3( farH ) / farH.w;
-            const glm::vec3 dir   = glm::normalize( farP - nearP );
+            const TRay ray = screenToWorldRay( p_state.m_viewProjInv, glm::vec2( u, v ) * 2.0f - 1.0f );
 
             std::vector<std::pair<TSceneNode*, TAABB>> candidates;
             for ( const auto& root : p_ctx.m_scene->getChildren() )
@@ -146,8 +114,10 @@ namespace Tomos
             TSceneNode* bestNode = nullptr;
             for ( const auto& [ node, box ] : candidates )
             {
-                float t = 0.0f;
-                if ( rayAabb( nearP, dir, box, t ) && t >= 0.0f && t < bestT )
+                const auto span = rayAabb( ray, box.m_min, box.m_max );
+                if ( !span ) continue;
+                const float t = std::max( span->x, 0.0f );
+                if ( t < bestT )
                 {
                     bestT    = t;
                     bestNode = node;

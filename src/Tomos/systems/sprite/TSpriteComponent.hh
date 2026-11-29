@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <glm/glm.hpp>
 
 #include "Tomos/core/scene/TSceneResourceBag.hh"
@@ -13,6 +14,16 @@
 namespace Tomos
 {
     class TVkGpu;
+
+    struct TSpriteFlipbook
+    {
+        uint16_t m_columns    = 1;
+        uint16_t m_rows       = 1;
+        uint16_t m_frameCount = 0;
+        float    m_fps        = 0.0f;
+        float    m_phase      = 0.0f;
+        bool     m_loop       = true;
+    };
 
     // Texture from TSceneResourceBag (see TAssetHandles.hh).
     class TOMOS_ANN( Reflect::ComponentMeta{ "sprite", "Sprite" } ) TSpriteComponent : public TComponent
@@ -28,6 +39,9 @@ namespace Tomos
         glm::vec2 m_uvMin    = { 0.0f, 0.0f };
         glm::vec2 m_uvMax    = { 1.0f, 1.0f };
         float     m_rotation = 0.0f;
+
+        TSpriteFlipbook m_flipbook{};
+
         // Point of the quad that sits on the node position, in billboard space: (0.5, 0.5) =
         // centre, (0.5, 0) = bottom centre (stands on the ground). Rotation turns about it.
         glm::vec2      m_pivot   = { 0.5f, 0.5f };

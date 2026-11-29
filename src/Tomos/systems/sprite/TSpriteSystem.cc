@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <ranges>
+#include <utility>
 
 #include "Tomos/core/scene/TScene.hh"
 #include "Tomos/core/scene/TSceneNode.hh"
@@ -47,7 +49,7 @@ namespace Tomos
         removeFromGrid( &sc );
     }
 
-    void TSpriteSystem::syncBagGeneration() const
+    void TSpriteSystem::syncBagGeneration()
     {
         if ( m_scene == nullptr ) return;
 
@@ -146,7 +148,29 @@ namespace Tomos
             return 0.5f * glm::max( p_sprite.m_size.x, p_sprite.m_size.y ) + glm::length( pivotToCentre( p_sprite ) );
         }
 
-        TSpriteData makeSpriteData( const TSpriteComponent& p_sprite, const glm::vec3& p_worldPos, uint32_t p_textureIndex )
+        struct TUvRect
+        {
+            glm::vec2 m_min;
+            glm::vec2 m_max;
+        };
+
+        TUvRect frameUv( const TSpriteComponent& p_sprite, float p_time )
+        {
+            const TSpriteFlipbook& fb = p_sprite.m_flipbook;
+            if ( fb.m_frameCount == 0 ) return { p_sprite.m_uvMin, p_sprite.m_uvMax };
+
+            const int64_t  count   = fb.m_frameCount;
+            const int64_t  tick    = fb.m_fps > 0.0f ? static_cast<int64_t>( std::floor( ( p_time + fb.m_phase ) * fb.m_fps ) ) : 0;
+            const auto     frame   = static_cast<uint32_t>( fb.m_loop ? ( tick % count + count ) % count : std::clamp<int64_t>( tick, 0, count - 1 ) );
+            const uint32_t columns = std::max<uint32_t>( fb.m_columns, 1u );
+            const uint32_t rows    = std::max<uint32_t>( fb.m_rows, 1u );
+
+            const glm::vec2 cell   = ( p_sprite.m_uvMax - p_sprite.m_uvMin ) / glm::vec2( static_cast<float>( columns ), static_cast<float>( rows ) );
+            const glm::vec2 corner = p_sprite.m_uvMin + cell * glm::vec2( static_cast<float>( frame % columns ), static_cast<float>( frame / columns % rows ) );
+            return { corner, corner + cell };
+        }
+
+        TSpriteData makeSpriteData( const TSpriteComponent& p_sprite, const glm::vec3& p_worldPos, uint32_t p_textureIndex, const TUvRect& p_uv )
         {
             const bool  blend  = p_sprite.m_alphaMode == TSpriteAlphaMode::Blend;
             const float cutout = glm::clamp( p_sprite.m_alphaCutoff, g_kBlendDiscard, 1.0f );
@@ -155,8 +179,8 @@ namespace Tomos
             data.m_position            = p_worldPos;
             data.m_rotation            = p_sprite.m_rotation;
             data.m_size                = p_sprite.m_size;
-            data.m_uvMin               = p_sprite.m_uvMin;
-            data.m_uvMax               = p_sprite.m_uvMax;
+            data.m_uvMin               = p_uv.m_min;
+            data.m_uvMax               = p_uv.m_max;
             data.m_mode                = static_cast<uint32_t>( p_sprite.m_mode );
             data.m_alphaCutoff         = blend ? g_kBlendDiscard : cutout;
             data.m_color               = p_sprite.m_color;
@@ -231,22 +255,19 @@ namespace Tomos
             for ( const auto& [ sc, node ] : refs ) growBounds( *sc, *node );
     }
 
-    void TSpriteSystem::populate( TFrameState& p_state ) const
+    void TSpriteSystem::populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ )
     {
         TOMOS_HEAP_PROBE( "sprite.populate" );
 
-        p_state.m_sprites.clear();
-        p_state.m_spriteBatches.clear();
-        p_state.m_shadowSpriteBatches.clear();
-
         syncBagGeneration();
-        if ( m_sprites.empty() ) return;
+        if ( m_sprites.empty() || m_scene == nullptr ) return;
 
         struct TEntry
         {
             const TSpriteComponent* m_sprite;
             glm::vec3               m_worldPos;
             float                   m_distSq;  // to camera - for back-to-front order
+            TUvRect                 m_uv;
         };
 
         TArena&              arena = TFrameAllocator::get().arena();
@@ -258,7 +279,7 @@ namespace Tomos
         glm::vec4 camPlanes[ 6 ];
         extractFrustumPlanes( p_state.m_viewProj, camPlanes );
 
-        auto consider = [ & ]( TSpriteComponent* p_sc, const glm::vec3& p_worldPos )
+        auto consider = [ & ]( TSpriteComponent* p_sc, const glm::vec3& p_worldPos, const TUvRect& p_uv )
         {
             if ( !p_sc->m_visible || p_sc->m_color.a <= 0.0f ) return;
             // skip sprites still loading; untextured ones use the default texture
@@ -273,19 +294,19 @@ namespace Tomos
             const TAABB bounds{ p_worldPos - glm::vec3( reach ), p_worldPos + glm::vec3( reach ) };
             if ( aabbIntersectsFrustum( bounds, camPlanes ) )
             {
-                visible.push_back( { p_sc, p_worldPos, distSq } );
+                visible.push_back( { p_sc, p_worldPos, distSq, p_uv } );
                 return;
             }
             // Off-screen sprites can still throw shadows into view.
             if ( casts && withinShadowReach( camPos, p_worldPos, reach, g_kMaxShadowStretch * maxSide, p_state.m_far ) )
-                offscreenCasters.push_back( { p_sc, p_worldPos, distSq } );
+                offscreenCasters.push_back( { p_sc, p_worldPos, distSq, p_uv } );
         };
 
         // dynamic sprites
-        for ( const auto& [ sc, node ] : m_dynamic ) consider( sc, glm::vec3( node->m_transform.getGlobalMatrix()[ 3 ] ) );
+        for ( const auto& [ sc, node ] : m_dynamic ) consider( sc, glm::vec3( node->m_transform.getGlobalMatrix()[ 3 ] ), frameUv( *sc, p_state.m_time ) );
 
         // instance batches: reject whole batches by bounds, then cull each copy
-        for ( const auto& [ sc, inst ] : m_instanced )
+        for ( auto& [ sc, inst ] : m_instanced )
         {
             const std::span<const glm::vec3> positions = sc->positions();
             if ( !sc->m_visible || positions.empty() ) continue;
@@ -310,7 +331,8 @@ namespace Tomos
                  !( casts && withinShadowReach( camPos, box.center(), radius, g_kMaxShadowStretch * maxSide, p_state.m_far ) ) )
                 continue;
 
-            for ( const glm::vec3& p : positions ) consider( sc, glm::vec3( world * glm::vec4( p, 1.0f ) ) );
+            const TUvRect uv = frameUv( *sc, p_state.m_time );
+            for ( const glm::vec3& p : positions ) consider( sc, glm::vec3( world * glm::vec4( p, 1.0f ) ), uv );
         }
 
         // static sprites: cells under the camera footprint, grown by the longest possible shadow
@@ -330,7 +352,8 @@ namespace Tomos
                 {
                     const auto cell = m_grid.find( gridKey( x, z ) );
                     if ( cell == m_grid.end() ) continue;
-                    for ( const auto& [ sc, node ] : cell->second ) consider( sc, glm::vec3( node->m_transform.getGlobalMatrix()[ 3 ] ) );
+                    for ( const auto& [ sc, node ] : cell->second )
+                        consider( sc, glm::vec3( node->m_transform.getGlobalMatrix()[ 3 ] ), frameUv( *sc, p_state.m_time ) );
                 }
             }
         }
@@ -346,22 +369,42 @@ namespace Tomos
                    } );
 
         TVkClusteredRenderer* renderer = m_gpu != nullptr ? m_gpu->renderer() : nullptr;
-        auto                  texSlot  = [ & ]( const TSpriteComponent& p_sc ) { return renderer != nullptr ? renderer->textureSlot( p_sc.m_texture ) : 0u; };
+        TSceneResourceBag&    bag      = m_scene->resources();
+        ++m_markEpoch;
+        auto texSlot = [ & ]( const TSpriteComponent& p_sc )
+        {
+            if ( renderer == nullptr )
+            {
+                bag.markTextureUsed( p_sc.m_texture );
+                return 0u;
+            }
+            const uint32_t slot = renderer->textureSlot( p_sc.m_texture );
+            if ( slot >= m_slotMarks.size() ) m_slotMarks.resize( slot + 1, 0 );
+            if ( m_slotMarks[ slot ] != m_markEpoch )
+            {
+                m_slotMarks[ slot ] = m_markEpoch;
+                bag.markTextureUsed( p_sc.m_texture );
+            }
+            return slot;
+        };
 
         // Shadow batches reuse the visible casters' records, then off-screen casters follow.
-        const bool truncated = visible.size() + offscreenCasters.size() > g_kMaxSprites;
+        const auto firstOwn  = static_cast<uint32_t>( p_state.m_sprites.size() );
+        const bool truncated = firstOwn + visible.size() + offscreenCasters.size() > g_kMaxSprites;
         for ( const TEntry& e : visible )
         {
             if ( p_state.m_sprites.size() >= g_kMaxSprites ) break;
             const auto index = static_cast<uint32_t>( p_state.m_sprites.size() );
-            appendSpriteBatched( p_state.m_sprites, p_state.m_spriteBatches, makeSpriteData( *e.m_sprite, e.m_worldPos, texSlot( *e.m_sprite ) ),
+            appendSpriteBatched( p_state.m_sprites, p_state.m_spriteBatches, firstOwn,
+                                 makeSpriteData( *e.m_sprite, e.m_worldPos, texSlot( *e.m_sprite ), e.m_uv ),
                                  e.m_sprite->m_alphaMode == TSpriteAlphaMode::Blend );
-            if ( e.m_sprite->m_shadowMode != TSpriteShadowMode::None ) addToBatch( p_state.m_shadowSpriteBatches, index );
+            if ( e.m_sprite->m_shadowMode != TSpriteShadowMode::None ) addToBatch( p_state.m_shadowSpriteBatches, firstOwn, index );
         }
         for ( const TEntry& e : offscreenCasters )
         {
             if ( p_state.m_sprites.size() >= g_kMaxSprites ) break;
-            appendSpriteBatched( p_state.m_sprites, p_state.m_shadowSpriteBatches, makeSpriteData( *e.m_sprite, e.m_worldPos, texSlot( *e.m_sprite ) ) );
+            appendSpriteBatched( p_state.m_sprites, p_state.m_shadowSpriteBatches, firstOwn,
+                                 makeSpriteData( *e.m_sprite, e.m_worldPos, texSlot( *e.m_sprite ), e.m_uv ) );
         }
 
         if ( truncated ) TLOG_WARN_ONCE() << "[TSpriteSystem] Sprite cap reached (" << g_kMaxSprites << ") - dropping remaining sprites/shadow casters";

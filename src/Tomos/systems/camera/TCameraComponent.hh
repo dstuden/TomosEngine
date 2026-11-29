@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <glm/glm.hpp>
 
 #include "Tomos/systems/TComponent.hh"
@@ -19,6 +20,7 @@ namespace Tomos
     {
     public:
         bool        m_active     = true;
+        int32_t     m_priority   = 0;
         TProjection m_projection = TProjection::Perspective;
         TOMOS_ANN( Reflect::Degrees{} )
         TOMOS_ANN( Reflect::UiRange{ 10.0f, 120.0f } ) TOMOS_ANN( Reflect::UiLabel{ "FOV (deg)" } ) float m_fov = glm::radians( 60.0f );

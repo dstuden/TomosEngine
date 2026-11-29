@@ -1,16 +1,17 @@
 #include "Tomos/ui/editor/TDebugDraw.hh"
 
+#include "Tomos/util/math/TRay.hh"
+
 namespace Tomos
 {
     bool TDebugDraw::project( const glm::mat4& p_viewProj, const ImVec2& p_panelPos, const ImVec2& p_panelSize, const glm::vec3& p_world, ImVec2& p_out )
     {
-        const glm::vec4 clip = p_viewProj * glm::vec4( p_world, 1.0f );
-        if ( clip.w <= 1e-5f ) return false;
+        const auto ndc = worldToNdc( p_viewProj, p_world );
+        if ( !ndc ) return false;
 
-        const glm::vec3 ndc = glm::vec3( clip ) / clip.w;
         // Vulkan Y is already flipped in the camera proj -> same Y-down as ImGui.
-        p_out.x = p_panelPos.x + ( ndc.x * 0.5f + 0.5f ) * p_panelSize.x;
-        p_out.y = p_panelPos.y + ( ndc.y * 0.5f + 0.5f ) * p_panelSize.y;
+        p_out.x = p_panelPos.x + ( ndc->x * 0.5f + 0.5f ) * p_panelSize.x;
+        p_out.y = p_panelPos.y + ( ndc->y * 0.5f + 0.5f ) * p_panelSize.y;
         return true;
     }
 

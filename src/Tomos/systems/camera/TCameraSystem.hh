@@ -2,16 +2,15 @@
 
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <optional>
 #include <unordered_map>
 
 #include "Tomos/systems/TSystem.hh"
 #include "Tomos/systems/camera/TCameraComponent.hh"
+#include "Tomos/util/math/TRay.hh"
 
 namespace Tomos
 {
-    class TFrameState;
-
-    // Lowest active node id wins. Call populate() before render.
     class TCameraSystem : public TTypedSystem<TCameraComponent>
     {
     public:
@@ -20,11 +19,16 @@ namespace Tomos
 
         void lateUpdate( float p_dt ) override;
 
-        void populate( TFrameState& p_state, float p_aspect ) const;
+        void populate( TFrameState& p_state, const TPopulateCtx& p_ctx ) override;
+
+        [[nodiscard]] TSystemPhaseMask pausedPhases() const override { return phaseMask( TSystemPhase::Late ); }
 
         [[nodiscard]] bool              hasActiveCamera() const { return m_active != nullptr; }
         [[nodiscard]] TCameraComponent* activeCamera() const { return m_active; }
         [[nodiscard]] TSceneNode*       activeCameraNode() const { return m_activeNode; }
+
+        [[nodiscard]] std::optional<TRay>      screenRay( glm::vec2 p_pixel, glm::vec2 p_viewport ) const;
+        [[nodiscard]] std::optional<glm::vec2> worldToScreen( const glm::vec3& p_world, glm::vec2 p_viewport ) const;
 
     private:
         std::unordered_map<TCameraComponent*, TSceneNode*> m_cameras;
