@@ -5,9 +5,6 @@
 
 namespace Tomos
 {
-    // GLM projections use OpenGL NDC (Y up). Vulkan NDC is Y down - flip after
-    // building so cameras and shadow casters share the same clip space.
-    // Depth stays 0-1 via GLM_FORCE_DEPTH_ZERO_TO_ONE.
     inline glm::mat4 perspectiveVk( float p_fovyRadians, float p_aspect, float p_near, float p_far )
     {
         glm::mat4 m = glm::perspective( p_fovyRadians, p_aspect, p_near, p_far );
@@ -21,4 +18,4 @@ namespace Tomos
         m[ 1 ][ 1 ] *= -1.0f;
         return m;
     }
-}  // namespace Tomos
+}

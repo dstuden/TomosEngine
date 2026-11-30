@@ -7,12 +7,10 @@ namespace Tomos
     inline constexpr uint32_t g_kMaxInstances        = 10'000;
     inline constexpr uint32_t g_kMaxLights           = 128;
     inline constexpr uint32_t g_kMaxSprites          = 32'768;
-    // Bindless sprite texture table slots (TVkTextureTable).
     inline constexpr uint32_t g_kMaxSpriteTextures   = 4096;
     inline constexpr uint32_t g_kMaxParticles        = 65'536;
     inline constexpr uint32_t g_kMaxEmitters         = 64;
     inline constexpr uint32_t g_kMaxParticleTextures = 64;
-    // Point lights with castShadow use 6 consecutive layers (cubemap faces).
     inline constexpr uint32_t g_kMaxShadowMaps = 16;
     inline constexpr uint32_t g_kShadowMapSize = 2048;
 
@@ -23,4 +21,4 @@ namespace Tomos
     inline constexpr uint32_t g_kMaxLightsPerCluster = 64;
 
     inline constexpr uint32_t g_kMaxBonesPerFrame = 16'384;
-}  // namespace Tomos
+}

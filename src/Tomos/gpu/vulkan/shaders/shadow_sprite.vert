@@ -1,13 +1,9 @@
 #version 450
 
-// Sprite shadow casters (depth-only), per TSpriteShadowMode. Upright cards turn to the
-// light and stretch by 1/cos(elevation) so they stay upright. Vertices 0-5 are the card,
-// 6-11 the contact disc; anything not cast emits a degenerate triangle.
-
 layout( push_constant ) uniform Push
 {
     mat4 lightVP;
-    vec4 light;  // w = 0: xyz = travel direction (directional); w = 1: xyz = position (point / spot)
+    vec4 light;
 } pc;
 
 layout( set = 0, binding = 0 ) uniform SceneUBO
@@ -18,7 +14,6 @@ layout( set = 0, binding = 0 ) uniform SceneUBO
 #include "common/quad.glsl"
 #include "common/sprite.glsl"
 
-// Same per-frame sprite SSBO as sprite.vert.
 layout( set = 0, binding = 1 ) readonly buffer SpriteSSBO
 {
     Sprite sprites[];
@@ -27,7 +22,7 @@ layout( set = 0, binding = 1 ) readonly buffer SpriteSSBO
 layout( location = 0 ) out vec2 vUV;
 layout( location = 1 ) out float vAlpha;
 layout( location = 2 ) flat out float vAlphaCutoff;
-layout( location = 3 ) flat out float vBlob;  // 1 = contact disc, 0 = sprite card
+layout( location = 3 ) flat out float vBlob;
 layout( location = 4 ) flat out uint  vTex;
 
 // Sun kept off the horizon/zenith so shadows stay bounded; must match g_kMaxShadowStretch.
@@ -56,7 +51,7 @@ void main()
     const bool castDisc = ( upright || contact ) && spr.shadowContactRadius > 0.0 && pc.light.w < 0.5;
     if ( blob ? !castDisc : !castCard )
     {
-        gl_Position = vec4( 0.0 );  // degenerate: not cast
+        gl_Position = vec4( 0.0 );
         return;
     }
 
@@ -76,23 +71,20 @@ void main()
         return;
     }
 
-    // Upright / Contact: unit vector toward the light, kept off the horizon.
     vec3 toLight = normalize( pc.light.w > 0.5 ? pc.light.xyz - spr.position : -pc.light.xyz );
     toLight.y    = max( toLight.y, kMinSunSin );
     toLight      = normalize( toLight );
 
-    // horizontal axis across the light
     const vec3 side  = cross( vec3( 0.0, 1.0, 0.0 ), toLight );
     const vec3 right = dot( side, side ) > 1e-6 ? normalize( side ) : vec3( 1.0, 0.0, 0.0 );
 
-    // Base of the quad: the node position shifted by the pivot (partOffset), minus half the height.
     const float bottom = spr.partOffset.y - 0.5 * spr.size.y;
     const vec3  base   = spr.position + vec3( 0.0, bottom, 0.0 );
 
     if ( blob )
     {
         const float r       = spr.shadowContactRadius * spr.size.x;
-        const vec2  k       = k_corners[ vertex ];  // +/-0.5
+        const vec2  k       = k_corners[ vertex ];
         const vec3  forward = cross( right, vec3( 0.0, 1.0, 0.0 ) );
         emit( base + toLight * kContactDist + ( k.x * 2.0 * r ) * right + ( k.y * 2.0 * r ) * forward );
         return;

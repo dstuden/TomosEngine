@@ -15,14 +15,14 @@ namespace Tomos
 {
     namespace
     {
-        constexpr size_t g_kStagingRingSize = 4u * 1024u * 1024u;  // 4 MiB fixed per slot
+        constexpr size_t g_kStagingRingSize = 4u * 1024u * 1024u;
         constexpr size_t g_kStagingAlign = 16u;
 
         size_t alignUp( size_t p_value, size_t p_align )
         {
             return ( p_value + p_align - 1u ) & ~( p_align - 1u );
         }
-    }  // namespace
+    }
 
     void TVkGpu::createUploadRing()
     {
@@ -63,7 +63,7 @@ namespace Tomos
             slot.m_fence = VK_NULL_HANDLE;
             if ( slot.m_signal != VK_NULL_HANDLE ) vkDestroySemaphore( m_device, slot.m_signal, nullptr );
             slot.m_signal = VK_NULL_HANDLE;
-            slot.m_cmd    = VK_NULL_HANDLE;  // freed with m_uploadPool
+            slot.m_cmd    = VK_NULL_HANDLE;
         }
     }
 
@@ -105,8 +105,6 @@ namespace Tomos
             return { slot.m_ring.handle(), static_cast<VkDeviceSize>( offset ) };
         }
 
-        // Does not fit in the remaining ring - one-shot staging. Keeps the
-        // persistent 4 MiB ring from permanently growing after a large asset load.
         TVkBuffer oneshot( m_device, m_physDevice, p_size, TBufUsage::CopySrc | TBufUsage::Staging );
         oneshot.upload( p_data, 0, p_size );
         const VkBuffer handle = oneshot.handle();
@@ -218,7 +216,6 @@ namespace Tomos
 
         VkCommandBuffer p_cmd = m_batchCmd;
 
-        // Transition only mip 0 for the buffer copy; remaining levels stay UNDEFINED until blit.
         VkUtil::imageBarrier( p_cmd, p_dst.handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE,
                               VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, p_dst.layers(), 1 );
 
@@ -237,7 +234,6 @@ namespace Tomos
         }
         else
         {
-            // Generate the rest of the chain with linear blits (requires CopySrc|CopyDst usage).
             auto mipBarrier = [ & ]( uint32_t p_mip, VkImageLayout p_old, VkImageLayout p_new, VkPipelineStageFlags2 p_srcStage, VkAccessFlags2 p_srcAccess,
                                      VkPipelineStageFlags2 p_dstStage, VkAccessFlags2 p_dstAccess )
             {
@@ -273,7 +269,6 @@ namespace Tomos
                 mipBarrier( level - 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, srcWriteStage,
                             VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT );
 
-                // Destination mip starts UNDEFINED -> TRANSFER_DST.
                 mipBarrier( level, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                             VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT );
 
@@ -374,5 +369,4 @@ namespace Tomos
 
         m_renderer->uploadParticles( m_frameIndex, m_frameState );
     }
-
-}  // namespace Tomos
+}

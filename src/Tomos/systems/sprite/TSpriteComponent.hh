@@ -25,7 +25,6 @@ namespace Tomos
         bool     m_loop       = true;
     };
 
-    // Texture from TSceneResourceBag (see TAssetHandles.hh).
     class TOMOS_ANN( Reflect::ComponentMeta{ "sprite", "Sprite" } ) TSpriteComponent : public TComponent
     {
     public:
@@ -42,22 +41,17 @@ namespace Tomos
 
         TSpriteFlipbook m_flipbook{};
 
-        // Point of the quad that sits on the node position, in billboard space: (0.5, 0.5) =
-        // centre, (0.5, 0) = bottom centre (stands on the ground). Rotation turns about it.
         glm::vec2      m_pivot   = { 0.5f, 0.5f };
         TBillboardMode m_mode    = TBillboardMode::Spherical;
         bool           m_visible = true;
-        // Never moves: kept in a spatial grid. Leave false for movers.
         bool m_static = false;
 
         TSpriteShadowMode m_shadowMode = TSpriteShadowMode::None;
-        // Contact shadow radius as a fraction of width; 0 = none.
         float m_shadowContactRadius = 0.0f;
 
         TSpriteAlphaMode m_alphaMode   = TSpriteAlphaMode::Cutout;
         float            m_alphaCutoff = 0.5f;
 
-        // 0 = lit, 1 = fullbright
         TOMOS_ANN( Reflect::UiRange{ 0.0f, 1.0f } ) float m_emissive = 0.0f;
 
         TOMOS_ANN( Reflect::Skip{} ) const TVkImage* m_texture = nullptr;
@@ -66,4 +60,4 @@ namespace Tomos
 
         void rebind( TSceneResourceBag& p_bag, TVkGpu& p_gpu ) { p_bag.bindTexture( p_gpu, m_texture, m_animRef ); }
     };
-}  // namespace Tomos
+}

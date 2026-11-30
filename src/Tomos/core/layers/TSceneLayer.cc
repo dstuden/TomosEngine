@@ -28,7 +28,7 @@ namespace Tomos
         {
             if ( p_ecs.maybeGetSystem<T>() == nullptr ) p_ecs.addSystem( std::make_unique<T>(), p_order );
         }
-    }  // namespace
+    }
 
     TSceneLayer::TSceneLayer( std::string p_name ) : TLayer( std::move( p_name ) ) {}
 
@@ -76,7 +76,6 @@ namespace Tomos
         auto&      ecs        = sc.ecs();
         const bool simulating = TApplication::get().sceneManager().isSimulationPlaying();
 
-        // earlyUpdate -> update -> computeTransforms -> lateUpdate; populate runs in onRender.
         ecs.earlyUpdate( p_dt, simulating );
         ecs.update( p_dt, simulating );
         sc.computeTransforms();
@@ -92,7 +91,6 @@ namespace Tomos
 
         auto& sc = scene();
 
-        // Pick up TRS edits from overlays that ran after onUpdate.
         sc.computeTransforms();
 
         auto&      state      = gpu->frameState();
@@ -109,4 +107,4 @@ namespace Tomos
     {
         if ( TApplication::get().sceneManager().isSimulationPlaying() ) scene().ecs().dispatchEvent( p_event );
     }
-}  // namespace Tomos
+}

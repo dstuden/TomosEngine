@@ -20,11 +20,10 @@ namespace Tomos
 {
     namespace
     {
-        // Depth nudge toward the camera per part layer, so coplanar parts draw in order.
         constexpr float g_kLayerStep  = 0.01f;
         constexpr float g_kPartCutoff = 0.5f;
-        constexpr float g_kReloadPoll = 0.5f;  // seconds between rig file checks
-        constexpr float g_kTurnSpeed  = 0.2f;  // min ground speed that turns m_faceMovement rigs
+        constexpr float g_kReloadPoll = 0.5f;
+        constexpr float g_kTurnSpeed  = 0.2f;
 
         struct TDrawnFacing
         {
@@ -32,8 +31,6 @@ namespace Tomos
             bool       m_mirror = false;
         };
 
-        // Camera-relative facing of a world heading: mostly away from / toward the camera is Up / Down,
-        // otherwise Side (mirrored when heading to screen-left).
         TDrawnFacing drawnFacing( glm::vec2 p_heading, const glm::mat4& p_viewInv )
         {
             const glm::vec2 right( p_viewInv[ 0 ].x, p_viewInv[ 0 ].z );
@@ -43,14 +40,14 @@ namespace Tomos
             if ( std::abs( f ) > std::abs( r ) ) return { f > 0.0f ? TRigFacing::Up : TRigFacing::Down, false };
             return { TRigFacing::Side, r < 0.0f };
         }
-    }  // namespace
+    }
 
     void TSpriteRigSystem::componentCreated( TSceneNode& p_node, TComponent& p_component )
     {
         m_rigs[ &dynamic_cast<TSpriteRigComponent&>( p_component ) ] = { &p_node };
     }
 
-    void TSpriteRigSystem::componentDestroyed( TSceneNode& /*p_node*/, TComponent& p_component )
+    void TSpriteRigSystem::componentDestroyed( TSceneNode& , TComponent& p_component )
     {
         m_rigs.erase( &dynamic_cast<TSpriteRigComponent&>( p_component ) );
     }
@@ -60,7 +57,7 @@ namespace Tomos
         if ( m_scene == nullptr ) return;
         const auto gen = static_cast<uint64_t>( m_scene->resources().generation() );
         if ( gen == m_bagGen ) return;
-        m_assets.clear();  // part images belonged to the old bag
+        m_assets.clear();
         m_failedWriteTimes.clear();
         m_bagGen = gen;
     }
@@ -86,13 +83,11 @@ namespace Tomos
     {
         for ( auto& [ path, asset ] : m_assets )
         {
-            // Loaded rigs keep their resolved path; only failed ones are re-resolved.
             const std::filesystem::path file = asset != nullptr ? asset->m_path : TPath::resolve( path );
             std::error_code             ec;
             const auto                  written = std::filesystem::last_write_time( file, ec );
             if ( ec ) continue;
 
-            // reload only on a new write, so a broken file is reported once
             auto& seen = asset != nullptr ? asset->m_writeTime : m_failedWriteTimes[ path ];
             if ( written == seen ) continue;
             seen = written;
@@ -146,7 +141,7 @@ namespace Tomos
         }
     }
 
-    void TSpriteRigSystem::populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ )
+    void TSpriteRigSystem::populate( TFrameState& p_state, const TPopulateCtx&  )
     {
         TOMOS_HEAP_PROBE( "spriterig.populate" );
         if ( m_rigs.empty() ) return;
@@ -157,7 +152,6 @@ namespace Tomos
         glm::vec4 camPlanes[ 6 ];
         extractFrustumPlanes( p_state.m_viewProj, camPlanes );
 
-        // Body shadows are emitted after all parts so each list stays contiguous.
         TArenaVector<TSpriteData> shadows{ TArenaAllocator<TSpriteData>( TFrameAllocator::get().arena() ) };
         const auto                firstOwn = static_cast<uint32_t>( p_state.m_sprites.size() );
 
@@ -173,7 +167,6 @@ namespace Tomos
 
             if ( asset->m_shadowMode != TSpriteShadowMode::None && withinShadowReach( camPos, centre, asset->m_radius, 0.0f, p_state.m_far ) )
             {
-                // Shadow-only record: base at the feet (size.y = 0), disc radius in world units.
                 TSpriteData shadow{};
                 shadow.m_position            = feet;
                 shadow.m_size                = glm::vec2( 1.0f, 0.0f );
@@ -203,7 +196,6 @@ namespace Tomos
                 const TRigKey   key  = clip != nullptr ? asset->sample( *clip, part, rc->m_time ) : TRigKey{};
                 const glm::vec2 size = pose.m_size * key.m_scale;
 
-                // Rotate the quad about its pivot: centre = pivot + R * (centre - pivot).
                 const float     c         = std::cos( key.m_rotation );
                 const float     s         = std::sin( key.m_rotation );
                 const glm::vec2 fromPivot = ( glm::vec2( 0.5f ) - pose.m_pivot ) * size;
@@ -219,7 +211,7 @@ namespace Tomos
                 data.m_mode              = static_cast<uint32_t>( TBillboardMode::Cylindrical );
                 data.m_alphaCutoff       = g_kPartCutoff;
                 data.m_color             = glm::vec4( 1.0f );
-                data.m_shadowMode        = static_cast<uint32_t>( TSpriteShadowMode::None );  // body shadow is separate
+                data.m_shadowMode        = static_cast<uint32_t>( TSpriteShadowMode::None );
                 data.m_shadowAlphaCutoff = g_kPartCutoff;
                 data.m_textureIndex      = renderer != nullptr ? renderer->textureSlot( pose.m_image ) : 0u;
                 data.m_layerBias         = static_cast<float>( pose.m_layer ) * g_kLayerStep;
@@ -233,4 +225,4 @@ namespace Tomos
             appendSpriteBatched( p_state.m_sprites, p_state.m_shadowSpriteBatches, firstOwn, shadow );
         }
     }
-}  // namespace Tomos
+}

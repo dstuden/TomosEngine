@@ -84,19 +84,15 @@ namespace Tomos
             {
                 const glm::vec3 p{ pos[ 0 ], pos[ 1 ], pos[ 2 ] };
                 t.setTranslation( p );
-                // Dynamic bodies own sim pose - snap + kill velocity so the
-                // scrubbed position sticks under gravity between frames.
                 if ( auto* rb = p_node.findComponent<TRigidBodyComponent>() )
                 {
                     if ( rb->isDynamic() )
                     {
-                        // Physics expects world translation (nested parents).
                         rb->teleportTo( glm::vec3( p_node.worldMatrix()[ 3 ] ) );
                         rb->stop();
                     }
                 }
             }
-            // Keep re-asserting while the drag is held (physics runs before UI).
             else if ( ImGui::IsItemActive() )
             {
                 if ( auto* rb = p_node.findComponent<TRigidBodyComponent>() )
@@ -320,11 +316,10 @@ namespace Tomos
 
         void editSpriteRig( TSpriteRigComponent& p_rig )
         {
-            // Rig JSON is hot-reloaded on save; this panel previews clips and facings.
             Reflect::editFields( p_rig );
             if ( ImGui::Button( p_rig.m_playing ? "Pause" : "Play" ) ) p_rig.m_playing = !p_rig.m_playing;
             ImGui::SameLine();
-            if ( ImGui::Button( "Restart" ) ) p_rig.play( p_rig.m_clip, /*p_restart=*/true );
+            if ( ImGui::Button( "Restart" ) ) p_rig.play( p_rig.m_clip, true );
         }
 
         void editParticle( TParticleEmitterComponent& p_p, TSceneEditorContext& p_ctx )
@@ -477,7 +472,7 @@ namespace Tomos
             };
             return sEditors;
         }
-    }  // namespace
+    }
 
     void TSceneInspectorPanel::draw( TSceneEditorContext& p_ctx )
     {
@@ -585,4 +580,4 @@ namespace Tomos
 
         ImGui::End();
     }
-}  // namespace Tomos
+}

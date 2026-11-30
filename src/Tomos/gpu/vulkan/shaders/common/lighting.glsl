@@ -1,7 +1,3 @@
-// Clustered lighting shared by every lit pass (mesh techniques via common/mesh_shading.glsl,
-// sprites): scene UBO, light buffers, shadows, BRDF, cluster lookup and debug views.
-// Bindings live in set 0 (the renderer's scene set).
-
 layout( set = 0, binding = 0 ) uniform SceneUBO
 {
 #include "common/scene_ubo.glsl"
@@ -63,7 +59,6 @@ vec3 hashColor( uint p_seed )
     return vec3( float( ( h >> 0u ) & 255u ), float( ( h >> 8u ) & 255u ), float( ( h >> 16u ) & 255u ) ) / 255.0;
 }
 
-// Blue (cold) -> green -> red (hot).
 vec3 heatColor( float p_t )
 {
     p_t = clamp( p_t, 0.0, 1.0 );
@@ -71,11 +66,10 @@ vec3 heatColor( float p_t )
                      : mix( vec3( 0.0, 1.0, 0.0 ), vec3( 1.0, 0.0, 0.0 ), p_t * 2.0 - 1.0 );
 }
 
-// Direction to the light and distance/cone attenuation at p_worldPos. False when out of range.
 bool lightIncidence( Light p_light, vec3 p_worldPos, out vec3 p_l, out float p_atten )
 {
     p_atten = 1.0;
-    if ( p_light.type == 1u )  // directional - stored direction is the light's forward
+    if ( p_light.type == 1u )
     {
         p_l = normalize( -p_light.direction );
         return true;
@@ -89,7 +83,7 @@ bool lightIncidence( Light p_light, vec3 p_worldPos, out vec3 p_l, out float p_a
     p_atten           = clamp( 1.0 - dist / range, 0.0, 1.0 );
     p_atten *= p_atten;
 
-    if ( p_light.type == 2u )  // spot cone falloff
+    if ( p_light.type == 2u )
     {
         const float cosTheta = dot( -p_l, normalize( p_light.direction ) );
         p_atten *= smoothstep( p_light.outerCone, p_light.innerCone, cosTheta );
@@ -97,7 +91,6 @@ bool lightIncidence( Light p_light, vec3 p_worldPos, out vec3 p_l, out float p_a
     return p_atten > 0.0;
 }
 
-// Cook-Torrance GGX with shadow lookup.
 vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal, float p_rough, vec3 p_worldPos, float p_viewZ )
 {
     vec3  l;
@@ -126,7 +119,6 @@ vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal
     return ( diffuse + specular ) * p_light.color * p_light.intensity * ndotl * atten * shadow;
 }
 
-// Froxel for this fragment; p_coord receives its (x, y, slice) coordinates.
 LightCell clusterAt( vec2 p_fragCoord, float p_viewZ, out uvec3 p_coord )
 {
     const uvec3 grid = scene.clusterGrid.xyz;
@@ -139,16 +131,15 @@ LightCell clusterAt( vec2 p_fragCoord, float p_viewZ, out uvec3 p_coord )
     return cells[ p_coord.x + p_coord.y * grid.x + p_coord.z * grid.x * grid.y ];
 }
 
-// Renderer debug views (TDebugView) blended over the shaded color.
 vec3 applyDebugView( vec3 p_color, LightCell p_cell, uvec3 p_coord )
 {
     const uvec3 grid      = scene.clusterGrid.xyz;
     const uint  debugMode = scene.debug.x;
-    if ( debugMode == 1u )  // cluster grid
+    if ( debugMode == 1u )
         return mix( p_color, hashColor( p_coord.x + p_coord.y * grid.x + p_coord.z * grid.x * grid.y ), k_debugBlend );
-    if ( debugMode == 2u )  // light heatmap
+    if ( debugMode == 2u )
         return mix( p_color, heatColor( float( p_cell.count ) / float( scene.clusterGrid.w ) ), k_debugBlend );
-    if ( debugMode == 3u )  // depth slices
+    if ( debugMode == 3u )
         return mix( p_color, hashColor( p_coord.z ), k_debugBlend );
     return p_color;
 }

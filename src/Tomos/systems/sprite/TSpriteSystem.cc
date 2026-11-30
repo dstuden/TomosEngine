@@ -30,10 +30,10 @@ namespace Tomos
         if ( auto* instances = dynamic_cast<TSpriteInstancesComponent*>( &sc ) )
             m_instanced[ instances ] = { &p_node };
         else
-            m_dynamic[ &sc ] = &p_node;  // filed into the grid by lateUpdate once m_static
+            m_dynamic[ &sc ] = &p_node;
     }
 
-    void TSpriteSystem::componentDestroyed( TSceneNode& /*p_node*/, TComponent& p_component )
+    void TSpriteSystem::componentDestroyed( TSceneNode& , TComponent& p_component )
     {
         auto& sc = dynamic_cast<TSpriteComponent&>( p_component );
 
@@ -61,7 +61,6 @@ namespace Tomos
         }
         if ( bagGen == m_bagGen ) return;
 
-        // Bag clear retires images: drop borrows the new bag doesn't own (the default texture lives on).
         const TSceneResourceBag& bag = m_scene->resources();
         for ( TSpriteComponent* sc : std::views::keys( m_sprites ) )
         {
@@ -77,20 +76,18 @@ namespace Tomos
     {
         constexpr float g_kBlendDiscard = 1.0f / 255.0f;
 
-        // Static sprite grid cell edge, in world units.
         constexpr float g_kGridCell = 32.0f;
 
         int64_t gridKey( int p_x, int p_z ) { return ( static_cast<int64_t>( p_x ) << 32 ) ^ static_cast<uint32_t>( p_z ); }
         int     gridCoord( float p_v ) { return static_cast<int>( std::floor( p_v / g_kGridCell ) ); }
 
-        // XZ bounds of the camera frustum clipped to the Y band [p_bandMin, p_bandMax]; false if empty.
         bool frustumGroundFootprint( const glm::mat4& p_viewProj, float p_bandMin, float p_bandMax, glm::vec2& p_min, glm::vec2& p_max )
         {
             const glm::mat4 inv = glm::inverse( p_viewProj );
             glm::vec3       c[ 8 ];
             for ( int i = 0; i < 8; ++i )
             {
-                const glm::vec4 ndc( ( i & 1 ) ? 1.0f : -1.0f, ( i & 2 ) ? 1.0f : -1.0f, ( i & 4 ) ? 1.0f : 0.0f, 1.0f );  // Vulkan z 0..1
+                const glm::vec4 ndc( ( i & 1 ) ? 1.0f : -1.0f, ( i & 2 ) ? 1.0f : -1.0f, ( i & 4 ) ? 1.0f : 0.0f, 1.0f );
                 const glm::vec4 w = inv * ndc;
                 c[ i ]            = glm::vec3( w ) / w.w;
             }
@@ -128,12 +125,9 @@ namespace Tomos
             }
             return found;
         }
-        // longest Upright shadow in sprite heights (1 / kMinSunSin in shadow_sprite.vert)
         constexpr float g_kMaxShadowStretch = 10.0f;
-        // Blend sprites cast a hard shadow from their mostly-opaque texels.
         constexpr float g_kBlendShadowCutoff = 0.5f;
 
-        // Quad centre relative to the node position (the pivot), rotated with the quad; billboard space.
         glm::vec2 pivotToCentre( const TSpriteComponent& p_sprite )
         {
             const glm::vec2 d = ( glm::vec2( 0.5f ) - p_sprite.m_pivot ) * p_sprite.m_size;
@@ -142,7 +136,6 @@ namespace Tomos
             return { d.x * c - d.y * s, d.x * s + d.y * c };
         }
 
-        // Radius around the node position that holds the whole quad, whatever the billboard turn.
         float spriteReach( const TSpriteComponent& p_sprite )
         {
             return 0.5f * glm::max( p_sprite.m_size.x, p_sprite.m_size.y ) + glm::length( pivotToCentre( p_sprite ) );
@@ -192,8 +185,7 @@ namespace Tomos
             data.m_emissive            = glm::clamp( p_sprite.m_emissive, 0.0f, 1.0f );
             return data;
         }
-
-    }  // namespace
+    }
 
     void TSpriteSystem::growBounds( const TSpriteComponent& p_sprite, const TSceneNode& p_node )
     {
@@ -226,9 +218,8 @@ namespace Tomos
         m_boundsDirty |= p_shrinkBounds;
     }
 
-    void TSpriteSystem::lateUpdate( float /*p_dt*/ )
+    void TSpriteSystem::lateUpdate( float  )
     {
-        // File newly static sprites; re-file moved or no-longer-static ones.
         TArena&                  arena = TFrameAllocator::get().arena();
         TArenaVector<TSpriteRef> refile{ TArenaAllocator<TSpriteRef>( arena ) };
         for ( const auto& [ sc, node ] : m_dynamic )
@@ -255,7 +246,7 @@ namespace Tomos
             for ( const auto& [ sc, node ] : refs ) growBounds( *sc, *node );
     }
 
-    void TSpriteSystem::populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ )
+    void TSpriteSystem::populate( TFrameState& p_state, const TPopulateCtx&  )
     {
         TOMOS_HEAP_PROBE( "sprite.populate" );
 
@@ -266,7 +257,7 @@ namespace Tomos
         {
             const TSpriteComponent* m_sprite;
             glm::vec3               m_worldPos;
-            float                   m_distSq;  // to camera - for back-to-front order
+            float                   m_distSq;
             TUvRect                 m_uv;
         };
 
@@ -282,7 +273,6 @@ namespace Tomos
         auto consider = [ & ]( TSpriteComponent* p_sc, const glm::vec3& p_worldPos, const TUvRect& p_uv )
         {
             if ( !p_sc->m_visible || p_sc->m_color.a <= 0.0f ) return;
-            // skip sprites still loading; untextured ones use the default texture
             if ( p_sc->m_texture == nullptr && !p_sc->m_animRef.empty() ) return;
 
             const float     maxSide = glm::max( p_sc->m_size.x, p_sc->m_size.y );
@@ -297,15 +287,12 @@ namespace Tomos
                 visible.push_back( { p_sc, p_worldPos, distSq, p_uv } );
                 return;
             }
-            // Off-screen sprites can still throw shadows into view.
             if ( casts && withinShadowReach( camPos, p_worldPos, reach, g_kMaxShadowStretch * maxSide, p_state.m_far ) )
                 offscreenCasters.push_back( { p_sc, p_worldPos, distSq, p_uv } );
         };
 
-        // dynamic sprites
         for ( const auto& [ sc, node ] : m_dynamic ) consider( sc, glm::vec3( node->m_transform.getGlobalMatrix()[ 3 ] ), frameUv( *sc, p_state.m_time ) );
 
-        // instance batches: reject whole batches by bounds, then cull each copy
         for ( auto& [ sc, inst ] : m_instanced )
         {
             const std::span<const glm::vec3> positions = sc->positions();
@@ -335,7 +322,6 @@ namespace Tomos
             for ( const glm::vec3& p : positions ) consider( sc, glm::vec3( world * glm::vec4( p, 1.0f ) ), uv );
         }
 
-        // static sprites: cells under the camera footprint, grown by the longest possible shadow
         glm::vec2 lo{};
         glm::vec2 hi{};
         if ( !m_grid.empty() && frustumGroundFootprint( p_state.m_viewProj, m_bandMin, m_bandMax, lo, hi ) )
@@ -358,7 +344,6 @@ namespace Tomos
             }
         }
 
-        // cutout front-to-back, then blend back-to-front
         std::sort( visible.begin(), visible.end(),
                    []( const TEntry& p_a, const TEntry& p_b )
                    {
@@ -388,7 +373,6 @@ namespace Tomos
             return slot;
         };
 
-        // Shadow batches reuse the visible casters' records, then off-screen casters follow.
         const auto firstOwn  = static_cast<uint32_t>( p_state.m_sprites.size() );
         const bool truncated = firstOwn + visible.size() + offscreenCasters.size() > g_kMaxSprites;
         for ( const TEntry& e : visible )
@@ -409,4 +393,4 @@ namespace Tomos
 
         if ( truncated ) TLOG_WARN_ONCE() << "[TSpriteSystem] Sprite cap reached (" << g_kMaxSprites << ") - dropping remaining sprites/shadow casters";
     }
-}  // namespace Tomos
+}

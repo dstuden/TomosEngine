@@ -45,7 +45,6 @@ namespace Tomos
 
         void rebindAnimator( TAnimatorComponent& p_anim, TComponentResolveCtx& p_ctx, const json& ) { ( void ) p_anim.rebind( p_ctx.m_assets ); }
 
-        // Sprites and particle emitters: one (possibly animated) bag texture.
         template<typename T>
         void rebindAnimTexture( T& p_c, TComponentResolveCtx& p_ctx, const json& p_j )
         {
@@ -54,7 +53,7 @@ namespace Tomos
         }
 
         void rebindAudio( TAudioComponent& p_a, TComponentResolveCtx& p_ctx, const json& ) { p_a.rebind( p_ctx.m_bag ); }
-    }  // namespace
+    }
 
     void collectMeshAssets( const TComponent& p_component, const TAssetSystem& p_assets, std::unordered_set<std::string>& p_used )
     {
@@ -167,7 +166,6 @@ namespace Tomos
                 *entry.m_slot = it->second->handle();
                 continue;
             }
-            // Duplicate remaps only cover the copied subtree; keep live external targets.
             if ( p_fallbackRoot != nullptr )
             {
                 if ( TSceneNode* live = p_fallbackRoot->findById( entry.m_nodeId ) ) *entry.m_slot = live->handle();
@@ -231,4 +229,4 @@ namespace Tomos
                 },
                 nullptr ) );
     }
-}  // namespace Tomos
+}

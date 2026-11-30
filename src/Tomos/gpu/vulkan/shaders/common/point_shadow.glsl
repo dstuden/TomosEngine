@@ -1,4 +1,3 @@
-// Point-light cubemap faces packed into sampler2DArrayShadow layers.
 // Face order / up vectors must match Tomos::pointShadowFaceBasis (TPointShadow.hh).
 
 const float k_pointShadowNear = 0.1;
@@ -13,7 +12,6 @@ mat4 pointShadowLookAt( vec3 p_eye, vec3 p_target, vec3 p_up )
                  vec4( -dot( s, p_eye ), -dot( u, p_eye ), dot( f, p_eye ), 1.0 ) );
 }
 
-// GLM_FORCE_DEPTH_ZERO_TO_ONE + Vulkan Y flip (matches perspectiveVk).
 mat4 pointShadowPerspective( float p_fovy, float p_near, float p_far )
 {
     const float f = 1.0 / tan( p_fovy * 0.5 );

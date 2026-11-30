@@ -17,4 +17,4 @@ namespace Tomos::TSystemOrder
     inline constexpr int32_t g_spriteRig       = 1000;
     inline constexpr int32_t g_particle        = 1100;
     inline constexpr int32_t g_audio           = 1200;
-}  // namespace Tomos::TSystemOrder
+}

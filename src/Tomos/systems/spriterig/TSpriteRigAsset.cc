@@ -56,7 +56,7 @@ namespace Tomos
                 pose.m_pivot             = pd.m_pivot;
                 pose.m_offset            = pd.m_offset;
                 pose.m_layer             = pd.m_layer;
-                if ( !pd.m_image.empty() ) pose.m_image = p_bag.loadImage( p_gpu, pd.m_image, TTexAddr::Clamp, /*p_required=*/false );
+                if ( !pd.m_image.empty() ) pose.m_image = p_bag.loadImage( p_gpu, pd.m_image, TTexAddr::Clamp, false );
                 if ( pose.m_image != nullptr )
                     pose.m_size = glm::vec2( static_cast<float>( pose.m_image->width() ), static_cast<float>( pose.m_image->height() ) ) / ppu;
                 maxExtent = std::max( maxExtent, glm::length( pose.m_offset ) + std::max( pose.m_size.x, pose.m_size.y ) );
@@ -65,7 +65,6 @@ namespace Tomos
             rig->m_parts.push_back( poses );
         }
 
-        // Clips: tracks are keyed by part name in JSON, by part index at runtime.
         float maxOffset = 0.0f;
         for ( const auto& [ name, cd ] : desc.m_clips )
         {
@@ -113,7 +112,6 @@ namespace Tomos
         if ( t >= keys.back().m_t )
         {
             if ( !p_clip.m_loop || keys.size() == 1 ) return keys.back();
-            // Wrap: blend the last key back into the first across the loop seam.
             const TRigKey& a    = keys.back();
             const TRigKey& b    = keys.front();
             const float    span = p_clip.m_length - a.m_t + b.m_t;
@@ -128,4 +126,4 @@ namespace Tomos
         const float    u    = span > 1e-6f ? ( t - a.m_t ) / span : 0.0f;
         return { t, glm::mix( a.m_offset, b.m_offset, u ), glm::mix( a.m_rotation, b.m_rotation, u ), glm::mix( a.m_scale, b.m_scale, u ) };
     }
-}  // namespace Tomos
+}

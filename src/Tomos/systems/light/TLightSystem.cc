@@ -26,12 +26,11 @@ namespace Tomos
 
     void TLightSystem::componentDestroyed( TSceneNode& p_node, TComponent& p_component ) { m_lights.erase( &dynamic_cast<TLightComponent&>( p_component ) ); }
 
-    void TLightSystem::populate( TFrameState& p_state, const TPopulateCtx& /*p_ctx*/ )
+    void TLightSystem::populate( TFrameState& p_state, const TPopulateCtx&  )
     {
         bool truncatedLights  = false;
         bool truncatedShadows = false;
 
-        // Stable order so light/shadow slot caps do not shuffle across runs.
         using TLightEntry = std::pair<TLightComponent*, TSceneNode*>;
         TArena&                   arena = TFrameAllocator::get().arena();
         TArenaVector<TLightEntry> ordered{ TArenaAllocator<TLightEntry>( arena ) };
@@ -86,11 +85,10 @@ namespace Tomos
                     data.m_direction = glm::normalize( glm::vec3( world * glm::vec4( 0.0f, 0.0f, -1.0f, 0.0f ) ) );
                     break;
 
-                case TLightType::Ambient:  // accumulated above
+                case TLightType::Ambient:
                     break;
             }
 
-            // Shadow-map layers: point 6 faces, directional one per cascade, spot 1.
             if ( lc->m_castShadow )
             {
                 uint32_t slotsNeeded = 1u;
@@ -121,11 +119,9 @@ namespace Tomos
                     }
                     else if ( lc->m_type == TLightType::Spot )
                     {
-                        // Avoid a degenerate view matrix when the light points straight up/down.
                         const glm::vec3 up        = glm::abs( data.m_direction.y ) > 0.99f ? glm::vec3( 0.0f, 0.0f, 1.0f ) : glm::vec3( 0.0f, 1.0f, 0.0f );
                         const glm::mat4 lightView = glm::lookAt( data.m_position, data.m_position + data.m_direction, up );
 
-                        // keep far/near small so D32 keeps precision
                         const float     farZ      = glm::max( lc->m_maxRange, 1.0f );
                         const float     nearZ     = glm::clamp( farZ / 200.0f, 0.1f, 5.0f );
                         const glm::mat4 lightProj = perspectiveVk( 2.0f * lc->m_outerCone, 1.0f, nearZ, farZ );
@@ -147,4 +143,4 @@ namespace Tomos
         if ( truncatedLights ) TLOG_WARN_ONCE() << "[TLightSystem] Light cap reached (" << g_kMaxLights << ") - dropping remaining lights";
         if ( truncatedShadows ) TLOG_WARN_ONCE() << "[TLightSystem] Shadow map slots full (" << g_kMaxShadowMaps << ") - extra casters have no shadow";
     }
-}  // namespace Tomos
+}

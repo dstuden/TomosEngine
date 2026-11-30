@@ -149,7 +149,6 @@ namespace Tomos
     void TVkClusteredRenderer::onRenderExtentChanged( VkExtent2D p_extent )
     {
         if ( p_extent.width == 0 || p_extent.height == 0 ) return;
-        // No-op if size unchanged - recreate would invalidate ImGui's sceneColor bind.
         if ( m_sceneColor[ 0 ].valid() && m_hdrA[ 0 ].valid() && m_depth[ 0 ].valid() && m_sceneColor[ 0 ].width() == p_extent.width &&
              m_sceneColor[ 0 ].height() == p_extent.height )
         {
@@ -278,7 +277,7 @@ namespace Tomos
             m_depth[ i ] = TVkImage( m_gpu.device(), m_gpu.physDevice(),
                                      { extent.width, extent.height, 1, 1, TImgFormat::D32Float, TImgUsage::DepthAttachment | TImgUsage::Sampled,
                                        TTexFilter::Nearest, TTexAddr::Clamp,
-                                       /*sampled=*/true, /*shadow=*/false } );
+                                       true, false } );
 
             if ( msaaEnabled() )
             {
@@ -345,7 +344,7 @@ namespace Tomos
             m_shadowMaps[ fi ] = TVkImage( device, m_gpu.physDevice(),
                                            { g_kShadowMapSize, g_kShadowMapSize, g_kMaxShadowMaps, 1, TImgFormat::D32Float,
                                              TImgUsage::DepthAttachment | TImgUsage::Sampled, TTexFilter::Linear, TTexAddr::Clamp,
-                                             /*sampled=*/true, /*shadow=*/true } );
+                                             true, true } );
 
             for ( uint32_t i = 0; i < g_kMaxShadowMaps; ++i )
             {
@@ -434,7 +433,6 @@ namespace Tomos
         const VkDevice         device     = m_gpu.device();
         const VkPhysicalDevice physDevice = m_gpu.physDevice();
 
-        // Particle FIF ring: CopySrc|CopyDst required for prev->curr carry.
         constexpr TBufUsage kParticleState = TBufUsage::Storage | TBufUsage::CopySrc | TBufUsage::CopyDst;
 
         std::vector<uint32_t> freeList( g_kMaxParticles );
@@ -567,4 +565,4 @@ namespace Tomos
         }
         m_gpu.endUploadBatch();
     }
-}  // namespace Tomos
+}

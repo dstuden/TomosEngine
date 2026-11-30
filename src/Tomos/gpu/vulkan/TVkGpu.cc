@@ -19,7 +19,7 @@ namespace Tomos
     namespace
     {
         std::atomic<uint64_t> g_validationErrorCount{ 0 };
-    }  // namespace
+    }
 
     uint64_t TVkGpu::validationErrorCount() { return g_validationErrorCount.load( std::memory_order_relaxed ); }
 
@@ -39,8 +39,6 @@ namespace Tomos
         createDescriptorPool();
         createLayouts();
 
-        // Neutral 1x1 white - intentional "no texture" fills (optional material
-        // maps, tinted sprites, soft particles).
         {
             TVkImageDesc desc{};
             desc.m_width             = 1;
@@ -53,7 +51,6 @@ namespace Tomos
             uploadImage( m_defaultTexture, white, 1, 1 );
         }
 
-        // Classic black / magenta checkerboard for textures that failed to load.
         {
             constexpr uint32_t kSize = 64;
             constexpr uint32_t kTile = 8;
@@ -154,7 +151,6 @@ namespace Tomos
         if ( m_device != VK_NULL_HANDLE ) vkDeviceWaitIdle( m_device );
         flushRetire();
 
-        // Drop upload staging first - buffers may host-unmap during destruction.
         if ( m_batchOpen ) endUploadBatch();
         destroyUploadRing();
 
@@ -213,12 +209,9 @@ namespace Tomos
 
         vkWaitForFences( m_device, 1, &frame.m_fence, VK_TRUE, UINT64_MAX );
 
-        // Previous use of this frame slot is done - safe to destroy retired objects.
         drainRetireSlot( m_frameIndex );
         m_firstUiSwapchainPass = true;
 
-        // Apply deferred swapchain / render-extent changes after the prior frame
-        // has finished (fence waited) and before acquire / recording.
         flushPendingResizes();
 
         const VkResult result = vkAcquireNextImageKHR( m_device, m_swapchain, UINT64_MAX, frame.m_imgReady, VK_NULL_HANDLE, &m_imageIndex );
@@ -246,8 +239,6 @@ namespace Tomos
     {
         if ( !m_frameOpen ) return;
 
-        // Populate fills frameState in onRender (after post-update TRS). Upload here
-        // so SSBOs match this frame's draws - still just host memcpy, no GPU idle.
         uploadFrameState( m_frames[ m_frameIndex ] );
         m_renderer->render( m_frames[ m_frameIndex ].m_cmd, m_frameIndex, m_frameState );
     }
@@ -276,7 +267,6 @@ namespace Tomos
         {
             if ( !slot.m_semSignaled ) continue;
             waitSems[ waitCount ]   = slot.m_signal;
-            // Transfers may feed vertex/index/uniform/storage/sampled consumers.
             waitStages[ waitCount ] = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
                                       | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
             ++waitCount;
@@ -306,8 +296,6 @@ namespace Tomos
         presentInfo.pImageIndices      = &m_imageIndex;
 
         const VkResult result = vkQueuePresentKHR( m_presentQueue, &presentInfo );
-        // Defer rebuild - do not waitIdle while this frame's fence is still the
-        // in-flight marker for the just-submitted work (next startFrame flushes).
         if ( result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR ) m_swapchainDirty = true;
 
         m_frameIndex = ( m_frameIndex + 1 ) % g_kFramesInFlight;
@@ -419,7 +407,6 @@ namespace Tomos
             vkGetPhysicalDeviceFeatures2( dev, &feat2 );
 
             if ( !feat13.dynamicRendering || !feat13.synchronization2 ) continue;
-            // Bindless sprite textures (TVkTextureTable).
             if ( !feat12.descriptorIndexing || !feat12.runtimeDescriptorArray || !feat12.descriptorBindingPartiallyBound ||
                  !feat12.descriptorBindingSampledImageUpdateAfterBind || !feat12.descriptorBindingUpdateUnusedWhilePending ||
                  !feat12.shaderSampledImageArrayNonUniformIndexing )
@@ -508,7 +495,6 @@ namespace Tomos
         createUploadRing();
     }
 
-
     void TVkGpu::createFrameData()
     {
         for ( uint32_t i = 0; i < g_kFramesInFlight; ++i )
@@ -592,7 +578,6 @@ namespace Tomos
                         { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
                         { 5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
                 },
-                // binding 5: optional technique storage
                 { 0, 0, 0, 0, 0, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT } );
     }
 
@@ -608,4 +593,4 @@ namespace Tomos
             fprintf( stderr, "[Vulkan WARN]  %s\n", p_data->pMessage );
         return VK_FALSE;
     }
-}  // namespace Tomos
+}

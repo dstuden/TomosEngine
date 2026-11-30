@@ -13,16 +13,11 @@
 
 namespace Tomos
 {
-    // Directional CSM in consecutive shadow-map layers; cascades follow the camera frustum.
     inline constexpr uint32_t g_kDirShadowCascades = 4;
-    // View depth covered by the cascades (they follow the camera).
     inline constexpr float g_kDirShadowMaxDistance = 280.0f;
 
-    // Far end of the directional shadow range for a camera with far plane p_cameraFar.
     inline float dirShadowFar( float p_cameraFar ) { return std::min( p_cameraFar, g_kDirShadowMaxDistance ); }
 
-    // Can an off-screen caster (sphere p_center/p_radius, shadow reach p_extraReach) still
-    // shade the shadow range?
     inline bool withinShadowReach( const glm::vec3& p_cameraPos, const glm::vec3& p_center, float p_radius, float p_extraReach, float p_cameraFar )
     {
         const float     reach = dirShadowFar( p_cameraFar ) + p_radius + p_extraReach;
@@ -31,7 +26,6 @@ namespace Tomos
     }
     inline constexpr float g_kDirShadowSplitLambda = 0.75f;
 
-    // Practical / logarithmic mix. outSplits[i] = positive view-space far of cascade i.
     inline void dirShadowComputeSplits( float p_near, float p_far, std::array<float, g_kDirShadowCascades>& p_outSplits )
     {
         const float nearZ = glm::max( p_near, 1e-3f );
@@ -46,7 +40,6 @@ namespace Tomos
         }
     }
 
-    // Frustum slice corners in world space; p_nearDist/p_farDist are positive view distances.
     inline void dirShadowFrustumSliceCorners( const glm::mat4& p_viewInv, const glm::mat4& p_proj, float p_nearDist, float p_farDist,
                                               std::array<glm::vec3, 8>& p_outCorners )
     {
@@ -69,7 +62,6 @@ namespace Tomos
         p_outCorners[ 7 ] = corner( -1.0f, 1.0f, p_farDist );
     }
 
-    // Frustum-fitted ortho with the light eye pulled behind the slice center.
     inline glm::mat4 dirShadowCascadeVP( const glm::vec3& p_lightDir, const glm::mat4& p_viewInv, const glm::mat4& p_proj, float p_cascadeNear,
                                          float p_cascadeFar, uint32_t p_mapSize = g_kShadowMapSize )
     {
@@ -126,4 +118,4 @@ namespace Tomos
         const glm::mat4 lightProj = orthoVk( minB.x, maxB.x, minB.y, maxB.y, nearZ, farZ );
         return lightProj * lightView;
     }
-}  // namespace Tomos
+}

@@ -1,5 +1,3 @@
-// Declares material bindings, inputs 0-3 and outColor; the includer adds location 4.
-
 #include "common/lighting.glsl"
 
 // Must stay in sync with Tomos::TMaterialUBO (TVkMaterial.hh), std140.
@@ -29,12 +27,10 @@ layout( location = 3 ) in float vViewZ;
 
 layout( location = 0 ) out vec4 outColor;
 
-// Ambient + emission + every light in this fragment's cluster, plus the debug views.
 vec3 shadeSurface( vec3 p_albedo, float p_metal, float p_rough, vec3 p_n, vec3 p_emission )
 {
     const vec3 v = normalize( scene.cameraPosNear.xyz - vWorldPos );
 
-    // Face the camera so single-sided geometry lights correctly with cull off.
     const vec3 n = dot( p_n, v ) < 0.0 ? -p_n : p_n;
 
     uvec3           coord;
