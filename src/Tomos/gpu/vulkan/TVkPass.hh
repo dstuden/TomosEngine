@@ -66,11 +66,14 @@ namespace Tomos
         float     m_outerCone;
         int32_t   m_shadowMap;
         int32_t   m_cascadeCount{ 0 };
-        float     m_pad3{ 0.0f };
-        float     m_pad4{ 0.0f };
+        float     m_shadowTexelSlope{ 0.0f };
+        float     m_shadowFadeStart{ 0.0f };
         glm::vec4 m_cascadeSplits{ 0.0f };
+        glm::vec4 m_cascadeTexel{ 0.0f };
         glm::mat4 m_cascadeVP[ 4 ];
     };
+    static_assert( sizeof( TLightData ) == 368, "TLightData must match common/light.glsl std430" );
+
 
     struct TLightCell
     {

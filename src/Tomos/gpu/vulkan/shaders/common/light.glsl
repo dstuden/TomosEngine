@@ -14,9 +14,10 @@ struct Light
     float outerCone;
     int   shadowMap;
     int   cascadeCount;
-    float _pad3;
-    float _pad4;
+    float shadowTexelSlope;
+    float shadowFadeStart;
     vec4  cascadeSplits;
+    vec4  cascadeTexel;
     mat4  cascadeVP[ 4 ];
 };
 

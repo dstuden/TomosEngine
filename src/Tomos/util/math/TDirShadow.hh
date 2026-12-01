@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include <limits>
 
 #include "Tomos/gpu/TRenderLimits.hh"
 #include "Tomos/util/math/TProjection.hh"
@@ -15,6 +14,9 @@ namespace Tomos
 {
     inline constexpr uint32_t g_kDirShadowCascades = 4;
     inline constexpr float g_kDirShadowMaxDistance = 280.0f;
+    inline constexpr float g_kDirShadowFadeFraction = 0.15f;
+    inline constexpr float g_kDirShadowCasterReach  = 200.0f;
+    inline constexpr float g_kDirShadowSplitLambda  = 0.8f;
 
     inline float dirShadowFar( float p_cameraFar ) { return std::min( p_cameraFar, g_kDirShadowMaxDistance ); }
 
@@ -24,7 +26,6 @@ namespace Tomos
         const glm::vec3 d     = p_center - p_cameraPos;
         return glm::dot( d, d ) <= reach * reach;
     }
-    inline constexpr float g_kDirShadowSplitLambda = 0.75f;
 
     inline void dirShadowComputeSplits( float p_near, float p_far, std::array<float, g_kDirShadowCascades>& p_outSplits )
     {
@@ -40,82 +41,60 @@ namespace Tomos
         }
     }
 
-    inline void dirShadowFrustumSliceCorners( const glm::mat4& p_viewInv, const glm::mat4& p_proj, float p_nearDist, float p_farDist,
-                                              std::array<glm::vec3, 8>& p_outCorners )
+    struct TDirShadowSphere
     {
-        const float invX = 1.0f / p_proj[ 0 ][ 0 ];
-        const float invY = 1.0f / glm::abs( p_proj[ 1 ][ 1 ] );
+        glm::vec3 m_center{};
+        float     m_radius = 0.0f;
+    };
 
-        auto corner = [ & ]( float p_nx, float p_ny, float p_dist ) -> glm::vec3
+    inline TDirShadowSphere dirShadowSliceSphere( const glm::mat4& p_viewInv, const glm::mat4& p_proj, float p_near, float p_far )
+    {
+        const float tanX = 1.0f / p_proj[ 0 ][ 0 ];
+        const float tanY = 1.0f / glm::abs( p_proj[ 1 ][ 1 ] );
+        const float k2   = tanX * tanX + tanY * tanY;
+
+        float z = 0.5f * ( p_near + p_far ) * ( 1.0f + k2 );
+        float r = 0.0f;
+        if ( z >= p_far )
         {
-            const glm::vec3 viewPos( p_nx * p_dist * invX, p_ny * p_dist * invY, -p_dist );
-            return glm::vec3( p_viewInv * glm::vec4( viewPos, 1.0f ) );
-        };
+            z = p_far;
+            r = p_far * std::sqrt( k2 );
+        }
+        else
+        {
+            r = std::sqrt( ( p_far - z ) * ( p_far - z ) + p_far * p_far * k2 );
+        }
 
-        p_outCorners[ 0 ] = corner( -1.0f, -1.0f, p_nearDist );
-        p_outCorners[ 1 ] = corner( 1.0f, -1.0f, p_nearDist );
-        p_outCorners[ 2 ] = corner( 1.0f, 1.0f, p_nearDist );
-        p_outCorners[ 3 ] = corner( -1.0f, 1.0f, p_nearDist );
-        p_outCorners[ 4 ] = corner( -1.0f, -1.0f, p_farDist );
-        p_outCorners[ 5 ] = corner( 1.0f, -1.0f, p_farDist );
-        p_outCorners[ 6 ] = corner( 1.0f, 1.0f, p_farDist );
-        p_outCorners[ 7 ] = corner( -1.0f, 1.0f, p_farDist );
+        r = std::ceil( r * 16.0f ) / 16.0f;
+        return { glm::vec3( p_viewInv * glm::vec4( 0.0f, 0.0f, -z, 1.0f ) ), r };
     }
 
-    inline glm::mat4 dirShadowCascadeVP( const glm::vec3& p_lightDir, const glm::mat4& p_viewInv, const glm::mat4& p_proj, float p_cascadeNear,
-                                         float p_cascadeFar, uint32_t p_mapSize = g_kShadowMapSize )
+    inline glm::mat4 dirShadowLightView( const glm::vec3& p_lightDir )
     {
-        std::array<glm::vec3, 8> corners{};
-        dirShadowFrustumSliceCorners( p_viewInv, p_proj, p_cascadeNear, p_cascadeFar, corners );
-
         const glm::vec3 dir = glm::normalize( p_lightDir );
         const glm::vec3 up  = glm::abs( dir.y ) > 0.99f ? glm::vec3( 0.0f, 0.0f, 1.0f ) : glm::vec3( 0.0f, 1.0f, 0.0f );
+        return glm::lookAt( glm::vec3( 0.0f ), dir, up );
+    }
 
-        glm::vec3 center( 0.0f );
-        for ( const glm::vec3& c : corners ) center += c;
-        center *= ( 1.0f / 8.0f );
+    struct TDirShadowCascade
+    {
+        glm::mat4 m_viewProj{ 1.0f };
+        float     m_texel = 0.0f;
+    };
 
-        float radius = 0.0f;
-        for ( const glm::vec3& c : corners ) radius = glm::max( radius, glm::length( c - center ) );
-        radius = std::ceil( radius * 16.0f ) / 16.0f;
+    inline TDirShadowCascade dirShadowCascade( const glm::mat4& p_lightView, const TDirShadowSphere& p_sphere, uint32_t p_mapSize = g_kShadowMapSize )
+    {
+        const float r     = p_sphere.m_radius;
+        const float texel = 2.0f * r / static_cast<float>( glm::max( p_mapSize, 1u ) );
 
-        const float     shallow   = 1.0f / glm::max( glm::abs( dir.y ), 0.18f );
-        const float     pullBack  = radius * shallow + 50.0f * shallow;
-        const glm::vec3 eye       = center - dir * pullBack;
-        const glm::mat4 lightView = glm::lookAt( eye, center, up );
+        glm::vec3 c = glm::vec3( p_lightView * glm::vec4( p_sphere.m_center, 1.0f ) );
+        c.x         = std::floor( c.x / texel ) * texel;
+        c.y         = std::floor( c.y / texel ) * texel;
 
-        glm::vec3 minB( std::numeric_limits<float>::max() );
-        glm::vec3 maxB( std::numeric_limits<float>::lowest() );
-        for ( const glm::vec3& c : corners )
-        {
-            const glm::vec3 p = glm::vec3( lightView * glm::vec4( c, 1.0f ) );
-            minB              = glm::min( minB, p );
-            maxB              = glm::max( maxB, p );
-        }
+        const float nearZ = -c.z - r - g_kDirShadowCasterReach;
+        const float farZ  = -c.z + r;
 
-        const float zPad = ( maxB.z - minB.z ) * 0.5f * shallow + 40.0f * shallow;
-        maxB.z += zPad;
-
-        const float mapSizeF   = static_cast<float>( glm::max( p_mapSize, 1u ) );
-        const float halfExtent = glm::max( glm::max( maxB.x - minB.x, maxB.y - minB.y ) * 0.5f, radius );
-        {
-            glm::vec3   lsCenter = 0.5f * ( minB + maxB );
-            const float texel    = ( halfExtent * 2.0f ) / mapSizeF;
-            if ( texel > 1e-6f )
-            {
-                lsCenter.x = std::floor( lsCenter.x / texel ) * texel;
-                lsCenter.y = std::floor( lsCenter.y / texel ) * texel;
-            }
-            minB.x = lsCenter.x - halfExtent;
-            maxB.x = lsCenter.x + halfExtent;
-            minB.y = lsCenter.y - halfExtent;
-            maxB.y = lsCenter.y + halfExtent;
-        }
-
-        const float nearZ = glm::max( -maxB.z, 0.05f );
-        const float farZ  = glm::max( -minB.z, nearZ + 0.1f );
-
-        const glm::mat4 lightProj = orthoVk( minB.x, maxB.x, minB.y, maxB.y, nearZ, farZ );
-        return lightProj * lightView;
+        const glm::mat4 proj = orthoVk( c.x - r, c.x + r, c.y - r, c.y + r, nearZ, farZ );
+        return { proj * p_lightView, texel };
     }
 }

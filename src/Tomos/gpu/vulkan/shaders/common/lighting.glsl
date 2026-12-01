@@ -114,7 +114,7 @@ vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal
     const vec3 specular = ( d * g * f ) / max( 4.0 * ndotv * ndotl, 1e-4 );
     const vec3 diffuse  = ( 1.0 - f ) * ( 1.0 - p_metal ) * p_albedo / PI;
 
-    const float shadow = shadowFactor( p_light, p_worldPos, ndotl, p_viewZ );
+    const float shadow = shadowFactor( p_light, p_worldPos, p_n, l, p_viewZ );
 
     return ( diffuse + specular ) * p_light.color * p_light.intensity * ndotl * atten * shadow;
 }

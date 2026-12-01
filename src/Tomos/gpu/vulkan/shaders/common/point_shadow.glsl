@@ -1,20 +1,20 @@
 // Face order / up vectors must match Tomos::pointShadowFaceBasis (TPointShadow.hh).
 
 const float k_pointShadowNear = 0.1;
-const float k_halfPi          = 1.57079632679;
+const float k_pointShadowTanHalf = 2048.0 / 2042.0;
 
 mat4 pointShadowLookAt( vec3 p_eye, vec3 p_target, vec3 p_up )
 {
     const vec3 f = normalize( p_target - p_eye );
     const vec3 s = normalize( cross( f, p_up ) );
     const vec3 u = cross( s, f );
-    return mat4( vec4( s, 0.0 ), vec4( u, 0.0 ), vec4( -f, 0.0 ),
+    return mat4( vec4( s.x, u.x, -f.x, 0.0 ), vec4( s.y, u.y, -f.y, 0.0 ), vec4( s.z, u.z, -f.z, 0.0 ),
                  vec4( -dot( s, p_eye ), -dot( u, p_eye ), dot( f, p_eye ), 1.0 ) );
 }
 
-mat4 pointShadowPerspective( float p_fovy, float p_near, float p_far )
+mat4 pointShadowPerspective( float p_tanHalf, float p_near, float p_far )
 {
-    const float f = 1.0 / tan( p_fovy * 0.5 );
+    const float f = 1.0 / p_tanHalf;
     mat4        m = mat4( 0.0 );
     m[ 0 ][ 0 ]   = f;
     m[ 1 ][ 1 ]   = -f;
@@ -71,6 +71,6 @@ mat4 pointShadowFaceVP( vec3 p_lightPos, float p_range, int p_face )
     vec3 target, up;
     pointShadowFaceBasis( p_face, target, up );
     const float farZ = max( p_range, k_pointShadowNear + 0.01 );
-    return pointShadowPerspective( k_halfPi, k_pointShadowNear, farZ ) *
+    return pointShadowPerspective( k_pointShadowTanHalf, k_pointShadowNear, farZ ) *
            pointShadowLookAt( p_lightPos, p_lightPos + target, up );
 }

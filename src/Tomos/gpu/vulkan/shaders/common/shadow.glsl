@@ -1,89 +1,95 @@
-// Keep in sync with Tomos::g_kDirShadowCascades.
 #ifndef TOMOS_DIR_SHADOW_CASCADES
 #define TOMOS_DIR_SHADOW_CASCADES 4
 #endif
 
-const vec2 k_poissonDisk[ 8 ] = vec2[](
-    vec2( -0.7071,  0.7071 ),
-    vec2( -0.0000, -0.8750 ),
-    vec2(  0.5303,  0.5303 ),
-    vec2( -0.6250, -0.1250 ),
-    vec2(  0.1250, -0.7500 ),
-    vec2(  0.7500,  0.2500 ),
-    vec2( -0.3750,  0.5000 ),
-    vec2(  0.3750, -0.3750 )
-);
+const float k_shadowNormalOffset = 1.5;
+const float k_shadowLightOffset  = 1.0;
+const float k_cascadeBlend       = 0.12;
 
-float sampleShadowMap( vec2 p_uv, float p_layer, float p_refDepth, float p_bias, float p_radiusTexels )
+float sampleShadowPcf( vec2 p_uv, float p_layer, float p_ref )
 {
-    if ( any( lessThan( p_uv, vec2( 0.0 ) ) ) || any( greaterThan( p_uv, vec2( 1.0 ) ) ) || p_refDepth > 1.0 )
-        return 1.0;
+    if ( p_ref >= 1.0 ) return 1.0;
 
     const vec2 texel = 1.0 / vec2( textureSize( tShadow, 0 ).xy );
-    float      sum   = 0.0;
-    for ( int i = 0; i < 8; ++i )
-        sum += texture( tShadow, vec4( p_uv + k_poissonDisk[ i ] * texel * p_radiusTexels, p_layer, p_refDepth - p_bias ) );
-    return sum / 8.0;
+    const vec2 uv    = clamp( p_uv, texel * 1.5, 1.0 - texel * 1.5 );
+
+    float sum = 0.0;
+    for ( int y = -1; y <= 1; ++y )
+        for ( int x = -1; x <= 1; ++x ) sum += texture( tShadow, vec4( uv + vec2( x, y ) * texel, p_layer, p_ref ) );
+    return sum / 9.0;
 }
 
-float sampleCascade( Light p_light, int p_cascade, vec3 p_worldPos, float p_bias, float p_radiusTexels )
+vec3 shadowReceiver( vec3 p_worldPos, vec3 p_n, vec3 p_l, float p_texel )
 {
-    vec4 lp = p_light.cascadeVP[ p_cascade ] * vec4( p_worldPos, 1.0 );
+    return p_worldPos + p_n * ( p_texel * k_shadowNormalOffset ) + p_l * ( p_texel * k_shadowLightOffset );
+}
+
+float sampleProjected( mat4 p_vp, vec3 p_pos, float p_layer )
+{
+    vec4 lp = p_vp * vec4( p_pos, 1.0 );
     lp.xyz /= lp.w;
-
-    const vec2  uv       = lp.xy * 0.5 + 0.5;
-    const float refDepth = lp.z;
-    const float layer    = float( p_light.shadowMap + p_cascade );
-    return sampleShadowMap( uv, layer, refDepth, p_bias, p_radiusTexels );
+    const vec2 uv = lp.xy * 0.5 + 0.5;
+    if ( any( lessThan( uv, vec2( 0.0 ) ) ) || any( greaterThan( uv, vec2( 1.0 ) ) ) ) return 1.0;
+    return sampleShadowPcf( uv, p_layer, lp.z );
 }
 
-float shadowFactor( Light p_light, vec3 p_worldPos, float p_ndotl, float p_viewZ )
+float sampleCascade( Light p_light, int p_cascade, vec3 p_worldPos, vec3 p_n, vec3 p_l )
 {
-    if ( p_light.shadowMap < 0 ) return 1.0;
+    const vec3 pos = shadowReceiver( p_worldPos, p_n, p_l, p_light.cascadeTexel[ p_cascade ] );
+    return sampleProjected( p_light.cascadeVP[ p_cascade ], pos, float( p_light.shadowMap + p_cascade ) );
+}
 
-    const float bias = clamp( 0.0005 * ( 1.0 - clamp( p_ndotl, 0.0, 1.0 ) ), 0.0001, 0.002 );
+float directionalShadow( Light p_light, vec3 p_worldPos, vec3 p_n, vec3 p_l, float p_viewZ )
+{
+    const int   cascades = clamp( p_light.cascadeCount, 1, TOMOS_DIR_SHADOW_CASCADES );
+    const float rangeEnd = p_light.cascadeSplits[ cascades - 1 ];
+    if ( p_viewZ >= rangeEnd ) return 1.0;
 
-    if ( p_light.type == 0u )
-    {
-        const vec3 toFrag = p_worldPos - p_light.position;
-        const int  face   = pointShadowFaceIndex( toFrag );
-        const mat4 vp     = pointShadowFaceVP( p_light.position, p_light.maxRange, face );
-        vec4       lp     = vp * vec4( p_worldPos, 1.0 );
-        lp.xyz /= lp.w;
+    int cascade = 0;
+    while ( cascade < cascades - 1 && p_viewZ > p_light.cascadeSplits[ cascade ] ) ++cascade;
 
-        const vec2  uv       = lp.xy * 0.5 + 0.5;
-        const float refDepth = lp.z;
-        const float layer    = float( p_light.shadowMap + face );
-        return sampleShadowMap( uv, layer, refDepth, bias, 1.0 );
-    }
-
-    if ( p_light.cascadeCount <= 1 )
-        return sampleCascade( p_light, 0, p_worldPos, bias, 1.0 );
-
-    const int cascades = clamp( p_light.cascadeCount, 1, TOMOS_DIR_SHADOW_CASCADES );
-    int       cascade  = 0;
-    for ( int i = 0; i < cascades - 1; ++i )
-    {
-        if ( p_viewZ > p_light.cascadeSplits[ i ] )
-            cascade = i + 1;
-    }
-
-    const float radius = 1.5;
-    float       shadow = sampleCascade( p_light, cascade, p_worldPos, bias, radius );
+    float shadow = sampleCascade( p_light, cascade, p_worldPos, p_n, p_l );
 
     if ( cascade < cascades - 1 )
     {
-        const float split     = p_light.cascadeSplits[ cascade ];
-        const float prevSplit = cascade == 0 ? 0.0 : p_light.cascadeSplits[ cascade - 1 ];
-        const float extent    = max( split - prevSplit, 1e-3 );
-        const float blendBand = extent * 0.1;
-        const float edge      = split - p_viewZ;
-        if ( edge < blendBand )
-        {
-            const float nextShadow = sampleCascade( p_light, cascade + 1, p_worldPos, bias, radius );
-            shadow = mix( nextShadow, shadow, clamp( edge / blendBand, 0.0, 1.0 ) );
-        }
+        const float split = p_light.cascadeSplits[ cascade ];
+        const float start = cascade == 0 ? 0.0 : p_light.cascadeSplits[ cascade - 1 ];
+        const float band  = ( split - start ) * k_cascadeBlend;
+        const float t     = clamp( ( p_viewZ - ( split - band ) ) / max( band, 1e-3 ), 0.0, 1.0 );
+        if ( t > 0.0 ) shadow = mix( shadow, sampleCascade( p_light, cascade + 1, p_worldPos, p_n, p_l ), t );
     }
 
-    return shadow;
+    const float fade = smoothstep( p_light.shadowFadeStart, rangeEnd, p_viewZ );
+    return mix( shadow, 1.0, fade );
+}
+
+float pointShadow( Light p_light, vec3 p_worldPos, vec3 p_n, vec3 p_l )
+{
+    const float texel = p_light.shadowTexelSlope * length( p_worldPos - p_light.position );
+    const vec3  pos   = shadowReceiver( p_worldPos, p_n, p_l, texel );
+    const int   face  = pointShadowFaceIndex( pos - p_light.position );
+    return sampleProjected( pointShadowFaceVP( p_light.position, p_light.maxRange, face ), pos, float( p_light.shadowMap + face ) );
+}
+
+float spotShadow( Light p_light, vec3 p_worldPos, vec3 p_n, vec3 p_l )
+{
+    const float texel = p_light.shadowTexelSlope * length( p_worldPos - p_light.position );
+    return sampleProjected( p_light.cascadeVP[ 0 ], shadowReceiver( p_worldPos, p_n, p_l, texel ), float( p_light.shadowMap ) );
+}
+
+int directionalCascade( Light p_light, float p_viewZ )
+{
+    const int cascades = clamp( p_light.cascadeCount, 1, TOMOS_DIR_SHADOW_CASCADES );
+    if ( p_viewZ >= p_light.cascadeSplits[ cascades - 1 ] ) return -1;
+    int cascade = 0;
+    while ( cascade < cascades - 1 && p_viewZ > p_light.cascadeSplits[ cascade ] ) ++cascade;
+    return cascade;
+}
+
+float shadowFactor( Light p_light, vec3 p_worldPos, vec3 p_n, vec3 p_l, float p_viewZ )
+{
+    if ( p_light.shadowMap < 0 ) return 1.0;
+    if ( p_light.type == 0u ) return pointShadow( p_light, p_worldPos, p_n, p_l );
+    if ( p_light.type == 1u ) return directionalShadow( p_light, p_worldPos, p_n, p_l, p_viewZ );
+    return spotShadow( p_light, p_worldPos, p_n, p_l );
 }

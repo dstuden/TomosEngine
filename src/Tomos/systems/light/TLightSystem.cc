@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <utility>
@@ -102,19 +103,29 @@ namespace Tomos
                     data.m_shadowMap = static_cast<int32_t>( p_state.m_shadowSlotsUsed );
                     p_state.m_shadowSlotsUsed += slotsNeeded;
 
-                    if ( lc->m_type == TLightType::Directional )
+                    if ( lc->m_type == TLightType::Point )
+                    {
+                        data.m_shadowTexelSlope = 2.0f * g_kPointShadowTanHalf / static_cast<float>( g_kShadowMapSize );
+                    }
+                    else if ( lc->m_type == TLightType::Directional )
                     {
                         std::array<float, g_kDirShadowCascades> splits{};
                         dirShadowComputeSplits( p_state.m_near, shadowFar, splits );
 
-                        data.m_cascadeCount  = static_cast<int32_t>( g_kDirShadowCascades );
-                        data.m_cascadeSplits = glm::vec4( splits[ 0 ], splits[ 1 ], splits[ 2 ], splits[ 3 ] );
+                        data.m_cascadeCount    = static_cast<int32_t>( g_kDirShadowCascades );
+                        data.m_cascadeSplits   = glm::vec4( splits[ 0 ], splits[ 1 ], splits[ 2 ], splits[ 3 ] );
+                        data.m_shadowFadeStart = shadowFar * ( 1.0f - g_kDirShadowFadeFraction );
 
-                        float cascadeNear = p_state.m_near;
+                        const glm::mat4 lightView   = dirShadowLightView( data.m_direction );
+                        float           cascadeNear = p_state.m_near;
                         for ( uint32_t i = 0; i < g_kDirShadowCascades; ++i )
                         {
-                            data.m_cascadeVP[ i ] = dirShadowCascadeVP( data.m_direction, p_state.m_viewInv, p_state.m_proj, cascadeNear, splits[ i ] );
-                            cascadeNear           = splits[ i ];
+                            const TDirShadowSphere  sphere  = dirShadowSliceSphere( p_state.m_viewInv, p_state.m_proj, cascadeNear, splits[ i ] );
+                            const TDirShadowCascade cascade = dirShadowCascade( lightView, sphere );
+                            const auto              slot    = static_cast<glm::length_t>( i );
+                            data.m_cascadeVP[ i ]           = cascade.m_viewProj;
+                            data.m_cascadeTexel[ slot ]     = cascade.m_texel;
+                            cascadeNear                     = splits[ i ];
                         }
                     }
                     else if ( lc->m_type == TLightType::Spot )
@@ -126,9 +137,9 @@ namespace Tomos
                         const float     nearZ     = glm::clamp( farZ / 200.0f, 0.1f, 5.0f );
                         const glm::mat4 lightProj = perspectiveVk( 2.0f * lc->m_outerCone, 1.0f, nearZ, farZ );
 
-                        data.m_cascadeCount    = 1;
-                        data.m_cascadeVP[ 0 ]  = lightProj * lightView;
-                        data.m_cascadeSplits.x = farZ;
+                        data.m_cascadeCount     = 1;
+                        data.m_cascadeVP[ 0 ]   = lightProj * lightView;
+                        data.m_shadowTexelSlope = 2.0f * std::tan( lc->m_outerCone ) / static_cast<float>( g_kShadowMapSize );
                     }
                 }
                 else
