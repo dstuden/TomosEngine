@@ -309,8 +309,7 @@ namespace Tomos
             int shadowMode = Reflect::enumIndex( p_spr.m_shadowMode );
             if ( ImGui::Combo( "Shadow", &shadowMode, Reflect::enumImGuiItems<TSpriteShadowMode>() ) )
                 p_spr.m_shadowMode = Reflect::enumFromIndex<TSpriteShadowMode>( shadowMode );
-            if ( p_spr.m_shadowMode == TSpriteShadowMode::Upright || p_spr.m_shadowMode == TSpriteShadowMode::Contact )
-                ImGui::SliderFloat( "Contact shadow", &p_spr.m_shadowContactRadius, 0.0f, 1.0f );
+            if ( p_spr.m_shadowMode == TSpriteShadowMode::Upright ) ImGui::SliderFloat( "Sun shadow min length", &p_spr.m_sunShadowMinLength, 0.0f, 5.0f );
             editTexturePath( p_ctx, p_spr.m_texture, p_spr.m_animRef );
         }
 

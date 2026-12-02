@@ -169,20 +169,20 @@ namespace Tomos
             const float cutout = glm::clamp( p_sprite.m_alphaCutoff, g_kBlendDiscard, 1.0f );
 
             TSpriteData data{};
-            data.m_position            = p_worldPos;
-            data.m_rotation            = p_sprite.m_rotation;
-            data.m_size                = p_sprite.m_size;
-            data.m_uvMin               = p_uv.m_min;
-            data.m_uvMax               = p_uv.m_max;
-            data.m_mode                = static_cast<uint32_t>( p_sprite.m_mode );
-            data.m_alphaCutoff         = blend ? g_kBlendDiscard : cutout;
-            data.m_color               = p_sprite.m_color;
-            data.m_shadowMode          = static_cast<uint32_t>( p_sprite.m_shadowMode );
-            data.m_shadowContactRadius = glm::max( p_sprite.m_shadowContactRadius, 0.0f );
-            data.m_shadowAlphaCutoff   = blend ? g_kBlendShadowCutoff : cutout;
-            data.m_textureIndex        = p_textureIndex;
-            data.m_partOffset          = pivotToCentre( p_sprite );
-            data.m_emissive            = glm::clamp( p_sprite.m_emissive, 0.0f, 1.0f );
+            data.m_position           = p_worldPos;
+            data.m_rotation           = p_sprite.m_rotation;
+            data.m_size               = p_sprite.m_size;
+            data.m_uvMin              = p_uv.m_min;
+            data.m_uvMax              = p_uv.m_max;
+            data.m_mode               = static_cast<uint32_t>( p_sprite.m_mode );
+            data.m_alphaCutoff        = blend ? g_kBlendDiscard : cutout;
+            data.m_color              = p_sprite.m_color;
+            data.m_shadowMode         = static_cast<uint32_t>( p_sprite.m_shadowMode );
+            data.m_sunShadowMinLength = glm::max( p_sprite.m_sunShadowMinLength, 0.0f );
+            data.m_shadowAlphaCutoff  = blend ? g_kBlendShadowCutoff : cutout;
+            data.m_textureIndex       = p_textureIndex;
+            data.m_partOffset         = pivotToCentre( p_sprite );
+            data.m_emissive           = glm::clamp( p_sprite.m_emissive, 0.0f, 1.0f );
             return data;
         }
     }
@@ -273,6 +273,7 @@ namespace Tomos
         auto consider = [ & ]( TSpriteComponent* p_sc, const glm::vec3& p_worldPos, const TUvRect& p_uv )
         {
             if ( !p_sc->m_visible || p_sc->m_color.a <= 0.0f ) return;
+
             if ( p_sc->m_texture == nullptr && !p_sc->m_animRef.empty() ) return;
 
             const float     maxSide = glm::max( p_sc->m_size.x, p_sc->m_size.y );

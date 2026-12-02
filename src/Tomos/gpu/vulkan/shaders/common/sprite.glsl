@@ -7,7 +7,6 @@ const uint k_billboardFixed       = 2u;
 const uint k_shadowNone       = 0u;
 const uint k_shadowUpright    = 1u;
 const uint k_shadowAsRendered = 2u;
-const uint k_shadowContact    = 3u;
 
 struct Sprite
 {
@@ -20,7 +19,7 @@ struct Sprite
     float alphaCutoff;
     vec4  color;
     uint  shadowMode;
-    float shadowContactRadius;
+    float sunShadowMinLength;
     float shadowAlphaCutoff;
     uint  textureIndex;
     vec2  partOffset;

@@ -73,8 +73,7 @@ namespace Tomos
 
     struct TRigShadowDesc
     {
-        TSpriteShadowMode m_mode   = TSpriteShadowMode::Contact;
-        float             m_radius = 0.35f;
+        TSpriteShadowMode m_mode = TSpriteShadowMode::Upright;
     };
 
     struct TRigDesc
@@ -101,8 +100,7 @@ namespace Tomos
 
         float             m_groundOffset = 0.0f;
         float             m_radius       = 1.0f;
-        TSpriteShadowMode m_shadowMode   = TSpriteShadowMode::Contact;
-        float             m_shadowRadius = 0.35f;
+        TSpriteShadowMode m_shadowMode   = TSpriteShadowMode::Upright;
 
         std::filesystem::path           m_path;
         std::filesystem::file_time_type m_writeTime{};

@@ -173,8 +173,7 @@ namespace Tomos
 
                 const VkDescriptorSet texTable = m_textureTable.set();
                 vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowSpritePipeLayout, 1, 1, &texTable, 0, nullptr );
-                for ( const TSpriteBatch& batch : p_state.m_shadowSpriteBatches )
-                    vkCmdDraw( p_cmd, 12, batch.m_count, 0, batch.m_offset );
+                for ( const TSpriteBatch& batch : p_state.m_shadowSpriteBatches ) vkCmdDraw( p_cmd, 6, batch.m_count, 0, batch.m_offset );
             }
         };
 

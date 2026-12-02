@@ -41,7 +41,6 @@ namespace Tomos
         rig->m_writeTime    = std::filesystem::last_write_time( p_path, ec );
         rig->m_groundOffset = desc.m_groundOffset;
         rig->m_shadowMode   = desc.m_shadow.m_mode;
-        rig->m_shadowRadius = desc.m_shadow.m_radius;
         const float ppu     = std::max( desc.m_pixelsPerUnit, 1e-3f );
 
         float maxExtent = 0.0f;

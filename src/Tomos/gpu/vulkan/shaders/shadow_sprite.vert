@@ -22,94 +22,51 @@ layout( set = 0, binding = 1 ) readonly buffer SpriteSSBO
 layout( location = 0 ) out vec2 vUV;
 layout( location = 1 ) out float vAlpha;
 layout( location = 2 ) flat out float vAlphaCutoff;
-layout( location = 3 ) flat out float vBlob;
-layout( location = 4 ) flat out uint  vTex;
+layout( location = 3 ) flat out uint  vTex;
 
-// Sun kept off the horizon/zenith so shadows stay bounded; must match g_kMaxShadowStretch.
-const float kMinSunSin = 0.1;
-const float kMinSunCos = 0.15;
-
-const float kContactDist = 0.8;
-
-const float kMaxPointShadowLen = 2.0;
-const float kMinPointLightH    = 0.05;
-
-void emit( vec3 p_worldPos )
-{
-    gl_Position = pc.lightVP * vec4( p_worldPos, 1.0 );
-}
+const float k_maxSunShadowLength = 10.0;
 
 void main()
 {
-    const Sprite spr    = sprites[ gl_InstanceIndex ];
-    const bool   blob   = gl_VertexIndex >= 6;
-    const int    vertex = blob ? gl_VertexIndex - 6 : gl_VertexIndex;
-
-    const bool upright  = spr.shadowMode == k_shadowUpright;
-    const bool contact  = spr.shadowMode == k_shadowContact;
-    const bool castCard = upright || spr.shadowMode == k_shadowAsRendered;
-    const bool castDisc = ( upright || contact ) && spr.shadowContactRadius > 0.0 && pc.light.w < 0.5;
-    if ( blob ? !castDisc : !castCard )
+    const Sprite spr = sprites[ gl_InstanceIndex ];
+    if ( spr.shadowMode == k_shadowNone )
     {
         gl_Position = vec4( 0.0 );
         return;
     }
 
-    vBlob        = blob ? 1.0 : 0.0;
-    vUV          = blob ? k_corners[ vertex ] + 0.5 : spriteUV( spr, vertex );
-    vAlpha       = spr.color.a;
-    vAlphaCutoff = spr.shadowAlphaCutoff;
-    vTex         = spr.textureIndex;
+    const bool directional = pc.light.w < 0.5;
+    const vec3 toLight     = directional ? -pc.light.xyz : pc.light.xyz - spr.position;
 
-    if ( spr.shadowMode == k_shadowAsRendered )
+    vec3  right;
+    vec3  up;
+    float heightScale = 1.0;
+    if ( spr.shadowMode == k_shadowUpright )
     {
-        vec3 right;
-        vec3 up;
-        spriteBasis( spr, scene.viewInv, right, up );
-        const vec2 corner = spriteCorner( spr, vertex );
-        emit( spr.position + corner.x * right + corner.y * up );
-        return;
-    }
+        const vec3 side = cross( vec3( 0.0, 1.0, 0.0 ), toLight );
+        right           = dot( side, side ) > 1e-8 ? normalize( side ) : vec3( 1.0, 0.0, 0.0 );
+        up              = vec3( 0.0, 1.0, 0.0 );
 
-    vec3 toLight = normalize( pc.light.w > 0.5 ? pc.light.xyz - spr.position : -pc.light.xyz );
-    toLight.y    = max( toLight.y, kMinSunSin );
-    toLight      = normalize( toLight );
-
-    const vec3 side  = cross( vec3( 0.0, 1.0, 0.0 ), toLight );
-    const vec3 right = dot( side, side ) > 1e-6 ? normalize( side ) : vec3( 1.0, 0.0, 0.0 );
-
-    const float bottom = spr.partOffset.y - 0.5 * spr.size.y;
-    const vec3  base   = spr.position + vec3( 0.0, bottom, 0.0 );
-
-    if ( blob )
-    {
-        const float r       = spr.shadowContactRadius * spr.size.x;
-        const vec2  k       = k_corners[ vertex ];
-        const vec3  forward = cross( right, vec3( 0.0, 1.0, 0.0 ) );
-        emit( base + toLight * kContactDist + ( k.x * 2.0 * r ) * right + ( k.y * 2.0 * r ) * forward );
-        return;
-    }
-
-    float heightScale;
-    if ( pc.light.w > 0.5 )
-    {
-        const float lightH = pc.light.y - base.y;
-        if ( lightH < kMinPointLightH )
+        if ( directional )
         {
-            gl_Position = vec4( 0.0 );
-            return;
+            const float tanElevation = toLight.y / max( length( toLight.xz ), 1e-4 );
+            heightScale              = min( max( 1.0, spr.sunShadowMinLength * tanElevation ), k_maxSunShadowLength * tanElevation );
+            if ( heightScale <= 0.0 )
+            {
+                gl_Position = vec4( 0.0 );
+                return;
+            }
         }
-        const float h       = spr.size.y;
-        const float d       = length( pc.light.xz - base.xz );
-        const float maxLen  = kMaxPointShadowLen * h;
-        const float trueLen = h < lightH ? h * d / ( lightH - h ) : maxLen;
-        const float len     = min( trueLen, maxLen );
-        heightScale         = lightH * len / ( ( d + len ) * h );
     }
     else
     {
-        heightScale = 1.0 / max( length( toLight.xz ), kMinSunCos );
+        spriteBasis( spr, scene.viewInv, right, up );
     }
-    const vec2 corner = spriteCorner( spr, vertex );
-    emit( base + corner.x * right + vec3( 0.0, ( corner.y - bottom ) * heightScale, 0.0 ) );
+
+    const vec2 corner = spriteCorner( spr, gl_VertexIndex );
+    vUV               = spriteUV( spr, gl_VertexIndex );
+    vAlpha            = spr.color.a;
+    vAlphaCutoff      = spr.shadowAlphaCutoff;
+    vTex              = spr.textureIndex;
+    gl_Position       = pc.lightVP * vec4( spr.position + corner.x * right + corner.y * heightScale * up, 1.0 );
 }

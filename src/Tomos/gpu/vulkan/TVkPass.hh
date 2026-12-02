@@ -115,7 +115,7 @@ namespace Tomos
         float     m_alphaCutoff;
         glm::vec4 m_color;
         uint32_t  m_shadowMode;
-        float     m_shadowContactRadius;
+        float     m_sunShadowMinLength{ 0.0f };
         float     m_shadowAlphaCutoff;
         uint32_t  m_textureIndex{ 0 };
         glm::vec2 m_partOffset{ 0.0f };

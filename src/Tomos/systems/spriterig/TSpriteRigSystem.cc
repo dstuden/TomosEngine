@@ -10,10 +10,7 @@
 #include "Tomos/gpu/vulkan/TVkPass.hh"
 #include "Tomos/gpu/vulkan/renderer/TVkClusteredRenderer.hh"
 #include "Tomos/systems/sprite/TSpriteBatching.hh"
-#include "Tomos/util/math/TDirShadow.hh"
 #include "Tomos/util/math/TFrustum.hh"
-#include "Tomos/util/memory/TArenaAllocator.hh"
-#include "Tomos/util/memory/TFrameAllocator.hh"
 #include "Tomos/util/path/TPath.hh"
 
 namespace Tomos
@@ -147,13 +144,11 @@ namespace Tomos
         if ( m_rigs.empty() ) return;
 
         TVkClusteredRenderer* renderer = m_gpu != nullptr ? m_gpu->renderer() : nullptr;
-        const glm::vec3       camPos   = glm::vec3( p_state.m_viewInv[ 3 ] );
 
         glm::vec4 camPlanes[ 6 ];
         extractFrustumPlanes( p_state.m_viewProj, camPlanes );
 
-        TArenaVector<TSpriteData> shadows{ TArenaAllocator<TSpriteData>( TFrameAllocator::get().arena() ) };
-        const auto                firstOwn = static_cast<uint32_t>( p_state.m_sprites.size() );
+        const auto firstOwn = static_cast<uint32_t>( p_state.m_sprites.size() );
 
         for ( const auto& [ rc, entry ] : m_rigs )
         {
@@ -164,20 +159,6 @@ namespace Tomos
 
             const glm::vec3 feet   = glm::vec3( node->m_transform.getGlobalMatrix()[ 3 ] ) - glm::vec3( 0.0f, asset->m_groundOffset, 0.0f );
             const glm::vec3 centre = feet + glm::vec3( 0.0f, asset->m_radius * 0.5f, 0.0f );
-
-            if ( asset->m_shadowMode != TSpriteShadowMode::None && withinShadowReach( camPos, centre, asset->m_radius, 0.0f, p_state.m_far ) )
-            {
-                TSpriteData shadow{};
-                shadow.m_position            = feet;
-                shadow.m_size                = glm::vec2( 1.0f, 0.0f );
-                shadow.m_uvMax               = glm::vec2( 1.0f );
-                shadow.m_mode                = static_cast<uint32_t>( TBillboardMode::Cylindrical );
-                shadow.m_color               = glm::vec4( 1.0f );
-                shadow.m_shadowMode          = static_cast<uint32_t>( asset->m_shadowMode );
-                shadow.m_shadowContactRadius = asset->m_shadowRadius;
-                shadow.m_shadowAlphaCutoff   = g_kPartCutoff;
-                shadows.push_back( shadow );
-            }
 
             const TAABB bounds{ centre - glm::vec3( asset->m_radius ), centre + glm::vec3( asset->m_radius ) };
             if ( !aabbIntersectsFrustum( bounds, camPlanes ) ) continue;
@@ -211,18 +192,15 @@ namespace Tomos
                 data.m_mode              = static_cast<uint32_t>( TBillboardMode::Cylindrical );
                 data.m_alphaCutoff       = g_kPartCutoff;
                 data.m_color             = glm::vec4( 1.0f );
-                data.m_shadowMode        = static_cast<uint32_t>( TSpriteShadowMode::None );
+                data.m_shadowMode        = static_cast<uint32_t>( asset->m_shadowMode );
                 data.m_shadowAlphaCutoff = g_kPartCutoff;
                 data.m_textureIndex      = renderer != nullptr ? renderer->textureSlot( pose.m_image ) : 0u;
                 data.m_layerBias         = static_cast<float>( pose.m_layer ) * g_kLayerStep;
-                appendSpriteBatched( p_state.m_sprites, p_state.m_spriteBatches, firstOwn, data );
-            }
-        }
 
-        for ( const TSpriteData& shadow : shadows )
-        {
-            if ( p_state.m_sprites.size() >= g_kMaxSprites ) break;
-            appendSpriteBatched( p_state.m_sprites, p_state.m_shadowSpriteBatches, firstOwn, shadow );
+                const auto index = static_cast<uint32_t>( p_state.m_sprites.size() );
+                appendSpriteBatched( p_state.m_sprites, p_state.m_spriteBatches, firstOwn, data );
+                if ( asset->m_shadowMode != TSpriteShadowMode::None ) addToBatch( p_state.m_shadowSpriteBatches, firstOwn, index );
+            }
         }
     }
 }

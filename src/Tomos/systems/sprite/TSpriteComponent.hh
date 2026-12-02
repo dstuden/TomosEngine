@@ -47,7 +47,7 @@ namespace Tomos
         bool m_static = false;
 
         TSpriteShadowMode m_shadowMode = TSpriteShadowMode::None;
-        float m_shadowContactRadius = 0.0f;
+        TOMOS_ANN( Reflect::UiRange{ 0.0f, 5.0f } ) float m_sunShadowMinLength = 0.0f;
 
         TSpriteAlphaMode m_alphaMode   = TSpriteAlphaMode::Cutout;
         float            m_alphaCutoff = 0.5f;
