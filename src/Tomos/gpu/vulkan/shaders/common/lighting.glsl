@@ -24,6 +24,7 @@ layout( set = 0, binding = 5 ) uniform sampler2DArrayShadow tShadow;
 
 #include "common/point_shadow.glsl"
 #include "common/shadow.glsl"
+#include "common/blob_shadow.glsl"
 
 const float PI             = 3.14159265359;
 const float k_dielectricF0 = 0.04;
@@ -91,6 +92,12 @@ bool lightIncidence( Light p_light, vec3 p_worldPos, out vec3 p_l, out float p_a
     return p_atten > 0.0;
 }
 
+float lightVisibility( Light p_light, vec3 p_worldPos, vec3 p_n, vec3 p_l, float p_viewZ )
+{
+    const float shadow = shadowFactor( p_light, p_worldPos, p_n, p_l, p_viewZ );
+    return p_light.type == 1u ? min( shadow, blobVisibility( p_worldPos ) ) : shadow;
+}
+
 vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal, float p_rough, vec3 p_worldPos, float p_viewZ )
 {
     vec3  l;
@@ -114,7 +121,7 @@ vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal
     const vec3 specular = ( d * g * f ) / max( 4.0 * ndotv * ndotl, 1e-4 );
     const vec3 diffuse  = ( 1.0 - f ) * ( 1.0 - p_metal ) * p_albedo / PI;
 
-    const float shadow = shadowFactor( p_light, p_worldPos, p_n, l, p_viewZ );
+    const float shadow = lightVisibility( p_light, p_worldPos, p_n, l, p_viewZ );
 
     return ( diffuse + specular ) * p_light.color * p_light.intensity * ndotl * atten * shadow;
 }

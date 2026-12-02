@@ -35,6 +35,7 @@ vec3 shadeSprite( vec3 p_albedo )
         vec3        dir;
         float       atten;
         if ( !lightIncidence( l, vWorldPos, dir, atten ) ) continue;
+        if ( l.type == 1u ) atten *= blobVisibility( vWorldPos );
 
         const float wrap   = dot( n, dir ) * 0.5 + 0.5;
         const float facing = mix( 1.0, wrap * wrap, k_directional );

@@ -354,6 +354,7 @@ namespace Tomos
         sceneUbo.m_debug         = glm::uvec4( static_cast<uint32_t>( m_frameState.m_debugMode ), 0u, 0u, 0u );
         sceneUbo.m_time          = m_frameState.m_time;
         sceneUbo.m_ambient       = glm::vec4( m_frameState.m_ambient, 0.0f );
+        sceneUbo.m_blobGrid      = m_frameState.m_blobGridParams;
 
         p_frame.m_sceneUBO.upload( &sceneUbo, 0, sizeof( TSceneUBO ) );
 
@@ -366,6 +367,11 @@ namespace Tomos
             p_frame.m_spriteBuf.upload( m_frameState.m_sprites.data(), 0, m_frameState.m_sprites.size() * sizeof( TSpriteData ) );
 
         if ( !m_frameState.m_bones.empty() ) p_frame.m_boneBuf.upload( m_frameState.m_bones.data(), 0, m_frameState.m_bones.size() * sizeof( glm::mat4 ) );
+
+        if ( !m_frameState.m_blobShadows.empty() )
+            p_frame.m_blobBuf.upload( m_frameState.m_blobShadows.data(), 0, m_frameState.m_blobShadows.size() * sizeof( TBlobShadowData ) );
+        if ( !m_frameState.m_blobGrid.empty() )
+            p_frame.m_blobGridBuf.upload( m_frameState.m_blobGrid.data(), 0, m_frameState.m_blobGrid.size() * sizeof( uint32_t ) );
 
         m_renderer->uploadParticles( m_frameIndex, m_frameState );
     }

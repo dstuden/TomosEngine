@@ -114,6 +114,9 @@ add_library(Tomos STATIC
 	src/Tomos/systems/sprite/TSpriteInstancesComponent.hh
 	src/Tomos/systems/sprite/TSpriteSystem.hh
 	src/Tomos/systems/sprite/TSpriteSystem.cc
+	src/Tomos/systems/blob/TBlobShadowComponent.hh
+	src/Tomos/systems/blob/TBlobShadowSystem.hh
+	src/Tomos/systems/blob/TBlobShadowSystem.cc
 	# Particle system
 	src/Tomos/systems/particle/TParticleEmitterComponent.hh
 	src/Tomos/systems/particle/TParticleSystem.hh

@@ -40,6 +40,7 @@ namespace Tomos
         glm::vec4  m_ambient{ 0.0f };
         float      m_time{ 0.0f };
         float      m_padTime[ 3 ]{ 0.0f, 0.0f, 0.0f };
+        glm::vec4  m_blobGrid{ 0.0f };
     };
 
     struct alignas( 16 ) TInstanceData
@@ -74,6 +75,16 @@ namespace Tomos
     };
     static_assert( sizeof( TLightData ) == 368, "TLightData must match common/light.glsl std430" );
 
+    struct alignas( 16 ) TBlobShadowData
+    {
+        glm::vec3 m_position{};
+        float     m_radius{ 0.5f };
+        float     m_strength{ 0.8f };
+        float     m_softness{ 0.6f };
+        float     m_pad0{ 0.0f };
+        float     m_pad1{ 0.0f };
+    };
+    static_assert( sizeof( TBlobShadowData ) == 32, "TBlobShadowData must match common/blob_shadow.glsl std430" );
 
     struct TLightCell
     {
@@ -230,6 +241,9 @@ namespace Tomos
         std::vector<TSpriteBatch>  m_spriteBatches;
         std::vector<TSpriteBatch>  m_shadowSpriteBatches;
         std::vector<TEmitterData>  m_emitters;
+        std::vector<TBlobShadowData> m_blobShadows;
+        std::vector<uint32_t>        m_blobGrid;
+        glm::vec4                    m_blobGridParams{ 0.0f };
         std::vector<const TVkImage*> m_particleTextures;
 
         void beginPopulate()
@@ -248,6 +262,9 @@ namespace Tomos
             m_spriteBatches.clear();
             m_shadowSpriteBatches.clear();
             m_emitters.clear();
+            m_blobShadows.clear();
+            m_blobGrid.clear();
+            m_blobGridParams = glm::vec4( 0.0f );
         }
     };
 }

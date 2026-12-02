@@ -15,6 +15,7 @@ namespace Tomos::TSystemOrder
     inline constexpr int32_t g_colorGrade      = 800;
     inline constexpr int32_t g_sprite          = 900;
     inline constexpr int32_t g_spriteRig       = 1000;
+    inline constexpr int32_t g_blobShadow      = 1050;
     inline constexpr int32_t g_particle        = 1100;
     inline constexpr int32_t g_audio           = 1200;
 }
