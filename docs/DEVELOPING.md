@@ -920,6 +920,8 @@ collides with an engine shader (flat `shaders/<name>.spv`).
 | 4       | SSBO                 | light index list        |
 | 5       | sampler2DArrayShadow | shadow maps             |
 | 6       | SSBO                 | bone palette (`mat4[]`) |
+| 7       | SSBO                 | blob shadows (`TBlobShadowData[]`) |
+| 8       | SSBO                 | blob grid (`uint[]`: per-cell offset/count, then indices) |
 
 
 **Forward graphics — set 1** (per material, `layouts().m_material`):
@@ -1013,7 +1015,7 @@ The contract every technique shares (the forward pipeline layout):
 
 | Set | Binding | Contents |
 |-----|---------|----------|
-| 0 | 0–6 | Scene: `TSceneUBO`, instances, lights, light grid, light indices, shadow maps, bones ([set 0 table](#descriptor-contracts-must-stay-in-sync-with-c)) |
+| 0 | 0–8 | Scene: `TSceneUBO`, instances, lights, light grid, light indices, shadow maps, bones, blob shadows, blob grid ([set 0 table](#descriptor-contracts-must-stay-in-sync-with-c)) |
 | 1 | 0–4 | Material UBO and its four textures |
 | 1 | 5 | Optional read-only storage buffer from `TVkMaterialDesc::m_storageData`; its layout is the technique's |
 | 2 | 0 | Bindless texture table (`renderer->textureSlot( image )`) |
@@ -1078,7 +1080,7 @@ gpu()->renderer()->removeRenderHook( hook );
 | Type        | `m_type` in GPU | Shadow support                                                                 |
 | ----------- | --------------- | ------------------------------------------------------------------------------ |
 | Point       | 0               | Yes — 6 consecutive array layers (cubemap faces), far = `m_maxRange`           |
-| Directional | 1               | Yes — 4 CSM cascades (camera-fitted ortho + texel snap), consecutive layers    |
+| Directional | 1               | Yes — 4 CSM cascades (stable bounding spheres + texel snap), consecutive layers; plus blob shadows |
 | Spot        | 2               | Yes — perspective VP from outer cone, one array layer                          |
 
 
@@ -1091,23 +1093,27 @@ Directional casters consume **4 layers** (`g_kDirShadowCascades` in `TDirShadow.
 
 1. Pack extra fields in `TLightData` (keep `alignas(16)` / std430 matching the GLSL `Light` struct).
 2. Fill them in `TLightSystem::populate`.
-3. Update `shadeLight` in `forward.frag` and the sphere/AABB test in `cluster_cull.comp`.
+3. Update `shadeLight` in `common/lighting.glsl` and the sphere/AABB test in `cluster_cull.comp`.
 
 
 
 ### Shadow knobs
 
-- Directional CSM: `g_kDirShadowCascades`, `g_kDirShadowMaxDistance` (280),
-  `g_kDirShadowSplitLambda` in `TDirShadow.hh`. Cascades are fitted to the
-  camera frustum along the light direction (sun node position is ignored).
-  Z padding scales up for low sun so long shadows are not clipped.
-- Soft PCF / cascade blend: `common/shadow.glsl` (Poisson disk; used by
-  the mesh techniques via `common/mesh_shading.glsl`).
-- Point cubemap near plane: `g_kPointShadowNear` in `TPointShadow.hh` (must match
-`point_shadow.glsl`). Far plane is the light’s `m_maxRange`.
-- Bias / slope: raster state in `TVkClusteredRenderer::createPipelines` (shadow
-pipeline — constant / slope depth bias) plus a tiny NDC bias in `shadow.glsl`.
+- Directional CSM (`TDirShadow.hh`): `g_kDirShadowCascades`, `g_kDirShadowMaxDistance` (280),
+  `g_kDirShadowSplitLambda`, `g_kDirShadowFadeFraction`, `g_kDirShadowCasterReach`. A cascade is the bounding sphere of its frustum slice (radius
+  depends only on the projection), snapped to texels in an origin-anchored light view, so
+  shadows do not shimmer as the camera moves. The sun node position is ignored.
+- PCF / cascade blend / bias: `common/shadow.glsl` (3×3 bilinear taps; normal offset of
+  `k_shadowNormalOffset` texels plus `k_shadowLightOffset` toward the light, in world units).
+  Used by every mesh technique via `common/mesh_shading.glsl`.
+- Point cubemap: `g_kPointShadowNear` and `g_kPointShadowTanHalf` in `TPointShadow.hh` (must
+  match `point_shadow.glsl`). Faces are padded past 90° so filter taps stay inside a face.
+  Far plane is the light’s `m_maxRange`.
+- Raster depth bias: shadow pipeline state in `TVkClusteredRenderer::createGraphicsPipelines`.
 - Resolution / layer count: `g_kShadowMapSize` / `g_kMaxShadowMaps`.
+- Blob shadows: `common/blob_shadow.glsl` (`k_blobRise`, `k_blobDrop`) and the grid limits
+  `g_kBlobGrid*` in `TRenderLimits.hh`. Any system may append to `TFrameState::m_blobShadows`
+  before `TSystemOrder::g_blobShadow`; `TBlobShadowSystem` bins them.
 
 Meshes opt into casting via `TMeshComponent::m_castShadow` (default true).
 Ambient comes only from lights of type `TLightType::Ambient`: `TLightSystem` sums their
@@ -1117,7 +1123,7 @@ light list, clusters or shadows). No ambient light → no fill.
 **Lit sprites.** Sprites use the same scene set as meshes (sprite pipeline layout: set 0 scene,
 set 1 bindless textures, set 2 sprite SSBO) and `common/lighting.glsl`: ambient + clustered
 lights, diffuse only and mostly omnidirectional (`k_directional` in `sprite.frag`), no shadow
-maps. `TSpriteComponent::m_emissive` (0..1) mixes toward fullbright.
+maps, but blob shadows darken the sun on them. `TSpriteComponent::m_emissive` (0..1) mixes toward fullbright.
 
 **Shader includes.** `common/lighting.glsl` holds the scene UBO, light buffers, shadows, BRDF,
 `lightIncidence`, `shadeLight`, `clusterAt` and `applyDebugView`; `common/mesh_shading.glsl` adds
@@ -1291,7 +1297,7 @@ How it flows through the frame:
    quad (vertex pulling — no vertex buffers); `sprite.frag` samples texture × tint - 
    blend discards below cutoff; cutout outputs coverage alpha for MSAA A2C.
 
-Sprites are unlit and never cast shadows.
+Sprites are lit (see **Lit sprites**) and cast shadows per `TSpriteComponent::m_shadowMode`.
 
 > Limitations (no OIT): blend meshes and blend sprites are two separately sorted
 > groups (painter's order between them); overlapping translucent sprites are

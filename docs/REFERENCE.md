@@ -285,6 +285,7 @@ Engine components and their serialized type keys:
 | `TAnimatorComponent` | `animator` | Animation | Clip playback, crossfades, optional state machine. |
 | `TSpriteComponent` | `sprite` | Sprite | World-space billboard sprite. |
 | `TSpriteRigComponent` | `spriteRig` | Sprite rig | Cut-out sprite animation from a JSON rig. |
+| `TBlobShadowComponent` | `blobShadow` | Blob shadow | Round soft sun shadow under any node (see [Lights and shadows](#lights-and-shadows)). |
 | `TParticleEmitterComponent` | `particleEmitter` | Particle | GPU particles. |
 | `TAudioComponent` | `audio` | Audio | Clip from the scene bag; spatial or 2D; plays on a named bus. |
 | `TRigidBodyComponent` | `rigidBody` | Physics | Dynamic or kinematic body. |
@@ -443,6 +444,7 @@ Both expose `generation()`, which bumps when contents are cleared or replaced. C
 - `m_lights` and `m_ambient`; `m_shadowSlotsUsed` counts the shadow-map layers handed out (a system adding a shadowed light takes its layers from there)
 - `m_sprites`, `m_spriteBatches` and `m_shadowSpriteBatches`
 - `m_emitters`
+- `m_blobShadows`, binned by `TBlobShadowSystem` into `m_blobGrid` / `m_blobGridParams`
 - `m_grade`, the optional scene color grade
 
 Each `TDrawCall` carries its mesh, material, instance range, `m_castShadow`, `m_visible` (camera-culled draws stay in the list for shadows), `m_skinned` and world `m_bounds`.
@@ -508,9 +510,10 @@ Factor setters (`setBaseColorFactor`, ...) update the material's uniform buffer.
 | `m_mode` | Billboard mode: `Spherical`, `Cylindrical` (upright) or `Fixed`. |
 | `m_size`, `m_color`, `m_uvMin` / `m_uvMax`, `m_rotation` | Quad size, tint, UV range and rotation. |
 | `m_flipbook` | Sheet animation: `m_columns` × `m_rows` frames over the UV range, `m_frameCount` of them (0 = off) at `m_fps`, looping or holding the last; `m_phase` offsets the clock. Computed from the frame clock, so it stops while paused. |
-| `m_pivot` | Point of the quad placed on the node position, in billboard space: `(0.5, 0.5)` centre (default), `(0.5, 0)` bottom centre for things standing on the ground. Rotation turns about it; shadows start at the quad's base. |
+| `m_pivot` | Point of the quad placed on the node position, in billboard space: `(0.5, 0.5)` centre (default), `(0.5, 0)` bottom centre for things standing on the ground. Rotation turns about it; the blob shadow sits under the quad's base. |
 | `m_alphaMode` | `Cutout` (depth-written, drawn with opaques, alpha-to-coverage under MSAA) or `Blend` (sorted, no depth write). |
-| `m_shadowMode` | `None`, `Upright` (a card turned to the light), `AsRendered` or `Contact` (round shadow at the base). The contact disc is cast by directional lights only; point and spot lights cast just the card, and an `Upright` card under a low point / spot light is squashed so its shadow length stays bounded (none when the light is at or below the feet). |
+| `m_shadowMode` | Shadow cast into shadow maps: `None`, `Upright` (a card standing on the node, turned about world Y to face the light) or `AsRendered` (the quad as the camera draws it). Under a very low sun an `Upright` card is squashed so its shadow stays within 10 sprite heights. |
+| `m_sunShadowMinLength` | `Upright` only: under the sun the shadow is at least this many sprite heights long (the card is stretched taller in the shadow pass). A stylised look that keeps midday shadows from shrinking under the sprite; 0 = physical. |
 | `m_emissive` | 0 = lit by ambient and clustered lights, 1 = fullbright. |
 | `m_static` | Puts the sprite in a uniform XZ grid, so only cells near the camera are visited each frame. Leave it false for moving sprites. |
 
@@ -520,7 +523,7 @@ Factor setters (`setBaseColorFactor`, ...) update the material's uniform buffer.
 
 - **Parts:** body-part images per facing (`Down`, `Side`, `Up`; `Side` is mirrored for the other direction), animated by clips of per-part keys.
 - **Facing:** `m_heading` is the world XZ direction the character faces; each frame the drawn facing is picked from it and the camera, so it stays right while the camera turns. With `m_faceMovement` (default) the system turns `m_heading` toward the node's movement.
-- **Shadow:** one body shadow record.
+- **Shadow:** `"shadow": { "mode": "upright" }`: how the parts cast into shadow maps. Give the node a `TBlobShadowComponent` for a blob under the feet.
 - **Hot reload:** rig files are polled for changes every 0.5 s.
 - **API:** `play(clip)` switches clips.
 
@@ -532,7 +535,14 @@ Factor setters (`setBaseColorFactor`, ...) update the material's uniform buffer.
 - assigns shadow-map layers from the 16 available, in node-id order;
 - logs once when the light cap or the shadow layers run out.
 
-Directional shadows use 4 cascades covering up to 280 view units (`util/math/TDirShadow.hh`). Spot shadows use a perspective projection built from the outer cone.
+Shadow maps (`util/math/TDirShadow.hh`, `TPointShadow.hh`, `shaders/common/shadow.glsl`):
+
+- **Directional:** 4 cascades covering up to 280 view units, fading out over the last 15%. Each cascade is the bounding sphere of its frustum slice, so its texel size never changes while the camera moves or turns, and the map is snapped to whole texels in a light space anchored at the world origin. Casters up to 200 units toward the light beyond a cascade still land in it.
+- **Point:** 6 faces, each slightly wider than 90 degrees so filter taps near a face edge stay inside that face.
+- **Spot:** one perspective layer built from the outer cone.
+- **Filtering and bias:** 3×3 bilinear PCF. Receivers are pushed off their surface by about one shadow texel along the normal and toward the light, measured in world units where the receiver is (per cascade, or per distance for point and spot). The bias is therefore the same in every cascade and at any camera distance.
+
+Blob shadows are soft round discs under objects that take away directional light only. Point and spot light (a campfire) is never darkened by them, and they fade with the sun. They come from `TBlobShadowComponent`: `m_radius`, `m_strength`, `m_softness`, and a world-space `m_offset` from the node to the object's base. On a node with a `TSpriteInstancesComponent` there is one blob under every copy. `TBlobShadowSystem` bins every blob of the frame into a 64 × 64 grid of 4-unit cells centred where the view meets the ground. Lit shaders evaluate the discs in their cell analytically, so they stay sharp at any distance. A blob darkens receivers from 6 radii below its base (the ground under a falling object, fading with height) up to 0.35 radii above it. For directional light the final visibility is the lower of the shadow map and the blobs.
 
 ### Post processing
 
@@ -712,7 +722,7 @@ class TMyEvent : public TEventOf<TMyEvent> { public: [[nodiscard]] int getCatego
 | Time (`util/time/TTime.hh`) | `dt()` (0 while paused), `realDt()`, `elapsed()`, `fixedDt()` / `setFixedDt()`, `setPaused()`. |
 | Random (`util/random/TRandom.hh`) | Seeded value-type RNG: `nextInt`/`nextUInt` (inclusive), `nextFloat` ([min, max)), `nextBool(p)`, `shuffle`. `TRandom::global()` for unseeded use. Not thread-safe. |
 | Memory (`util/memory/`) | `TLevelStore` (per-scene node pool and component storage), `THandle` / `TNodeHandle`, `TArena`, and `TFrameAllocator` (`TFrameAllocator::get().arena()` with `TArenaAllocator<T>` for per-frame containers; invalid after the frame). |
-| Math (`util/math/`) | `TAABB` (`valid`, `invalid`, `expand`, `transformed`, `corners`), `extractFrustumPlanes`, `aabbIntersectsFrustum`, `sphereIntersectsFrustum`, `perspectiveVk` / `orthoVk` (Vulkan depth 0..1, Y flipped), `decomposeTRS`, CSM and point-shadow helpers. `TRay`, `screenToWorldRay(viewProjInv, ndc)` and `worldToNdc(viewProj, p)` (Vulkan NDC), `rayAabb(ray, min, max)` (slab test: entry / exit distances); `TCameraSystem::screenRay(pixel, viewport)` / `worldToScreen` build on them. |
+| Math (`util/math/`) | `TAABB` (`valid`, `invalid`, `expand`, `transformed`, `corners`), `extractFrustumPlanes`, `aabbIntersectsFrustum`, `sphereIntersectsFrustum`, `perspectiveVk` / `orthoVk` (Vulkan depth 0..1, Y flipped as a whole row, so off-centre volumes are right too), `decomposeTRS`, CSM and point-shadow helpers. `TRay`, `screenToWorldRay(viewProjInv, ndc)` and `worldToNdc(viewProj, p)` (Vulkan NDC), `rayAabb(ray, min, max)` (slab test: entry / exit distances); `TCameraSystem::screenRay(pixel, viewport)` / `worldToScreen` build on them. |
 | Strings (`util/hash/`, `util/text/`) | `TStringMap<V>`: `unordered_map<string, V>` with a transparent hash, so `find(string_view)` does not allocate. `decodeUtf8(text, pos)` reads one code point (U+FFFD for invalid bytes). |
 | Images (`util/image/TImageLoad.hh`) | `createSampledImageFromFile(gpu, path, filter, addr)`. |
 | Profiling (`util/profile/`, Debug only) | `TOMOS_PROFILE_SCOPE(name)`, GPU pass timestamps, frame analytics, and `TOMOS_HEAP_PROBE(label)` for heap growth inside a scope. |
@@ -731,6 +741,7 @@ From `gpu/TRenderLimits.hh` and related headers:
 | Shadow-map layers | 16 at 2048² |
 | Directional cascades | 4 |
 | Directional shadow distance | 280 view units |
+| Blob shadows per frame | 8,192 (32,768 grid refs, 64 × 64 cells of 4 units) |
 | Sprites per frame | 32,768 |
 | Bindless textures | 4,096 |
 | Particles | 65,536 |
