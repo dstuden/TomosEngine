@@ -10,10 +10,6 @@
 
 namespace Tomos
 {
-    // Many copies of one sprite in one component: the inherited fields are the shared style, each
-    // position a node-local anchor (where m_pivot lands). One node and one bounds test per batch
-    // instead of a node per copy - for scattered decoration such as grass.
-    // Never saved: rebuild it from whatever generated it (keep its node transient).
     class TSpriteInstancesComponent : public TSpriteComponent
     {
     public:

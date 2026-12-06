@@ -13,6 +13,7 @@
 namespace Tomos
 {
     inline constexpr uint32_t g_kDirShadowCascades = 4;
+    static_assert( g_kDirShadowCascades <= g_kMaxShadowLayersPerLight );
     inline constexpr float g_kDirShadowMaxDistance = 280.0f;
     inline constexpr float g_kDirShadowFadeFraction = 0.15f;
     inline constexpr float g_kDirShadowCasterReach  = 200.0f;
@@ -20,9 +21,9 @@ namespace Tomos
 
     inline float dirShadowFar( float p_cameraFar ) { return std::min( p_cameraFar, g_kDirShadowMaxDistance ); }
 
-    inline bool withinShadowReach( const glm::vec3& p_cameraPos, const glm::vec3& p_center, float p_radius, float p_extraReach, float p_cameraFar )
+    inline bool withinShadowReach( const glm::vec3& p_cameraPos, const glm::vec3& p_center, float p_radius, float p_cameraFar )
     {
-        const float     reach = dirShadowFar( p_cameraFar ) + p_radius + p_extraReach;
+        const float     reach = dirShadowFar( p_cameraFar ) + p_radius;
         const glm::vec3 d     = p_center - p_cameraPos;
         return glm::dot( d, d ) <= reach * reach;
     }

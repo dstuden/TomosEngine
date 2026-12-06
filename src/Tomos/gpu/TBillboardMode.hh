@@ -4,7 +4,7 @@
 
 namespace Tomos
 {
-    // Must match common/sprite.glsl k_billboard*.
+    // Must match sprite.vert k_billboard*.
     enum class TBillboardMode : uint32_t
     {
         Spherical   = 0,

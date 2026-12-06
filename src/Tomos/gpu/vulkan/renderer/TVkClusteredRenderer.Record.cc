@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <glm/glm.hpp>
+#include <ranges>
 #include <stdexcept>
 #include <vector>
 
@@ -9,9 +10,7 @@
 #include "Tomos/gpu/vulkan/TVkMaterial.hh"
 #include "Tomos/gpu/vulkan/TVkMesh.hh"
 #include "Tomos/gpu/vulkan/TVkUtil.hh"
-#include "Tomos/util/math/TDirShadow.hh"
 #include "Tomos/util/math/TFrustum.hh"
-#include "Tomos/util/math/TPointShadow.hh"
 #include "Tomos/util/memory/TArenaAllocator.hh"
 #include "Tomos/util/memory/TFrameAllocator.hh"
 #include "Tomos/util/profile/TProfile.hh"
@@ -75,15 +74,7 @@ namespace Tomos
 
     void TVkClusteredRenderer::recordShadowPasses( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame )
     {
-        bool anyShadow = false;
-        for ( const TLightData& light : p_state.m_lights )
-        {
-            if ( light.m_shadowMap >= 0 )
-            {
-                anyShadow = true;
-                break;
-            }
-        }
+        const bool anyShadow = std::ranges::any_of( p_state.m_lights, []( const TLightData& p_light ) { return p_light.m_shadowLayerCount > 0; } );
 
         const uint32_t fi         = p_frameIndex % g_kFramesInFlight;
         TVkImage&      shadows    = m_shadowMaps[ fi ];
@@ -111,12 +102,13 @@ namespace Tomos
         VkRect2D scissor{};
         scissor.extent = { g_kShadowMapSize, g_kShadowMapSize };
 
-        auto drawCasters = [ & ]( const glm::mat4& p_lightVP, const TLightData& p_light )
+        vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
+
+        auto drawCasters = [ & ]( const glm::mat4& p_lightVP )
         {
             glm::vec4 planes[ 6 ];
             extractFrustumPlanes( p_lightVP, planes );
 
-            vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
             vkCmdPushConstants( p_cmd, m_shadowPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( glm::mat4 ), &p_lightVP );
             vkCmdSetCullMode( p_cmd, VK_CULL_MODE_NONE );
 
@@ -158,70 +150,34 @@ namespace Tomos
                     vkCmdDraw( p_cmd, dc.m_mesh->m_drawCount, dc.m_instanceCount, 0, dc.m_instanceOffset );
                 }
             }
-
-            if ( !p_state.m_shadowSpriteBatches.empty() )
-            {
-                struct
-                {
-                    glm::mat4 m_lightVP;
-                    glm::vec4 m_light;
-                } push{ p_lightVP, p_light.m_type == 1u ? glm::vec4( p_light.m_direction, 0.0f ) : glm::vec4( p_light.m_position, 1.0f ) };
-
-                vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowSpritePipeline );
-                vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowSpritePipeLayout, 0, 1, &p_frame.m_spriteSet, 0, nullptr );
-                vkCmdPushConstants( p_cmd, m_shadowSpritePipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof( push ), &push );
-
-                const VkDescriptorSet texTable = m_textureTable.set();
-                vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowSpritePipeLayout, 1, 1, &texTable, 0, nullptr );
-                for ( const TSpriteBatch& batch : p_state.m_shadowSpriteBatches ) vkCmdDraw( p_cmd, 6, batch.m_count, 0, batch.m_offset );
-            }
-        };
-
-        auto renderLayer = [ & ]( int32_t p_layer, const glm::mat4& p_lightVP, const TLightData& p_light )
-        {
-            if ( p_layer < 0 || p_layer >= static_cast<int32_t>( g_kMaxShadowMaps ) ) return;
-
-            VkRenderingAttachmentInfo depthAtt{};
-            depthAtt.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            depthAtt.imageView               = layerViews[ static_cast<size_t>( p_layer ) ];
-            depthAtt.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-            depthAtt.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            depthAtt.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
-            depthAtt.clearValue.depthStencil = { 1.0f, 0 };
-
-            VkRenderingInfo rendering{};
-            rendering.sType             = VK_STRUCTURE_TYPE_RENDERING_INFO;
-            rendering.renderArea.extent = { g_kShadowMapSize, g_kShadowMapSize };
-            rendering.layerCount        = 1;
-            rendering.pDepthAttachment  = &depthAtt;
-
-            vkCmdBeginRendering( p_cmd, &rendering );
-            vkCmdSetViewport( p_cmd, 0, 1, &viewport );
-            vkCmdSetScissor( p_cmd, 0, 1, &scissor );
-            drawCasters( p_lightVP, p_light );
-            vkCmdEndRendering( p_cmd );
         };
 
         for ( const TLightData& light : p_state.m_lights )
         {
-            if ( light.m_shadowMap < 0 ) continue;
+            for ( uint32_t i = 0; i < light.m_shadowLayerCount; ++i )
+            {
+                const auto layer = static_cast<uint32_t>( light.m_shadowLayer ) + i;
+                if ( layer >= g_kMaxShadowMaps ) break;
 
-            if ( light.m_type == 0 )
-            {
-                for ( uint32_t face = 0; face < g_kPointShadowFaces; ++face )
-                {
-                    const glm::mat4 faceVP = pointShadowFaceVP( light.m_position, light.m_maxRange, face );
-                    renderLayer( light.m_shadowMap + static_cast<int32_t>( face ), faceVP, light );
-                }
-            }
-            else if ( light.m_cascadeCount > 1 )
-            {
-                const int32_t cascades = glm::clamp( light.m_cascadeCount, 1, static_cast<int32_t>( g_kDirShadowCascades ) );
-                for ( int32_t i = 0; i < cascades; ++i ) renderLayer( light.m_shadowMap + i, light.m_cascadeVP[ static_cast<size_t>( i ) ], light );
-            }
-            else
-            {
-                renderLayer( light.m_shadowMap, light.m_cascadeVP[ 0 ], light );
+                VkRenderingAttachmentInfo depthAtt{};
+                depthAtt.sType                   = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                depthAtt.imageView               = layerViews[ layer ];
+                depthAtt.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                depthAtt.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                depthAtt.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
+                depthAtt.clearValue.depthStencil = { 1.0f, 0 };
+
+                VkRenderingInfo rendering{};
+                rendering.sType             = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                rendering.renderArea.extent = { g_kShadowMapSize, g_kShadowMapSize };
+                rendering.layerCount        = 1;
+                rendering.pDepthAttachment  = &depthAtt;
+
+                vkCmdBeginRendering( p_cmd, &rendering );
+                vkCmdSetViewport( p_cmd, 0, 1, &viewport );
+                vkCmdSetScissor( p_cmd, 0, 1, &scissor );
+                drawCasters( light.m_shadowVP[ i ] );
+                vkCmdEndRendering( p_cmd );
             }
         }
 
@@ -403,7 +359,7 @@ namespace Tomos
 
         const TRenderHookCtx hookCtx{ .m_frameIndex = p_frameIndex, .m_state = p_state, .m_sceneSet = p_frame.m_sceneSet, .m_extent = extent };
 
-        recordSprites( p_cmd, p_state, p_frame, false );
+        recordSprites( p_cmd, p_state, false );
         recordHooks( p_cmd, TRenderStage::AfterOpaque, hookCtx );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 0, 1, &p_frame.m_sceneSet, 0, nullptr );
         vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_forwardPipeLayout, 2, 1, &textureTable, 0, nullptr );
@@ -453,7 +409,7 @@ namespace Tomos
 
         for ( const TBlendEntry& e : blendDraws ) drawMesh( *e.m_dc, true );
 
-        recordSprites( p_cmd, p_state, p_frame, true );
+        recordSprites( p_cmd, p_state, true );
         recordHooks( p_cmd, TRenderStage::AfterTransparent, hookCtx );
 
         vkCmdEndRendering( p_cmd );
@@ -517,20 +473,14 @@ namespace Tomos
             if ( entry.m_stage == p_stage ) entry.m_hook->record( p_cmd, p_ctx );
     }
 
-    void TVkClusteredRenderer::recordSprites( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame, bool p_blend )
+    void TVkClusteredRenderer::recordSprites( VkCommandBuffer p_cmd, const TFrameState& p_state, bool p_blend )
     {
-        bool any = false;
-        for ( const TSpriteBatch& batch : p_state.m_spriteBatches )
-            if ( batch.m_blend == p_blend && batch.m_count > 0 ) any = true;
-        if ( !any ) return;
+        auto batches = p_state.m_spriteBatches | std::views::filter( [ p_blend ]( const TSpriteBatch& p_b ) { return p_b.m_blend == p_blend; } );
+        if ( batches.empty() ) return;
 
         vkCmdBindPipeline( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p_blend ? m_spriteBlendPipeline : m_spriteCutoutPipeline );
         vkCmdSetCullMode( p_cmd, VK_CULL_MODE_NONE );
-        const VkDescriptorSet sets[] = { p_frame.m_sceneSet, m_textureTable.set(), p_frame.m_spriteSet };
-        vkCmdBindDescriptorSets( p_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_spritePipeLayout, 0, 3, sets, 0, nullptr );
-
-        for ( const TSpriteBatch& batch : p_state.m_spriteBatches )
-            if ( batch.m_blend == p_blend && batch.m_count > 0 ) vkCmdDraw( p_cmd, 6, batch.m_count, 0, batch.m_offset );
+        for ( const TSpriteBatch& batch : batches ) vkCmdDraw( p_cmd, 6, batch.m_count, 0, batch.m_offset );
     }
 
     void TVkClusteredRenderer::recordParticleSim( VkCommandBuffer p_cmd, uint32_t p_frameIndex, TFrameResources& p_frame, uint32_t p_emitterCount )

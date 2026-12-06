@@ -305,11 +305,7 @@ namespace Tomos
                 ImGui::TreePop();
             }
             ImGui::Checkbox( "Visible", &p_spr.m_visible );
-            ImGui::Checkbox( "Static", &p_spr.m_static );
-            int shadowMode = Reflect::enumIndex( p_spr.m_shadowMode );
-            if ( ImGui::Combo( "Shadow", &shadowMode, Reflect::enumImGuiItems<TSpriteShadowMode>() ) )
-                p_spr.m_shadowMode = Reflect::enumFromIndex<TSpriteShadowMode>( shadowMode );
-            if ( p_spr.m_shadowMode == TSpriteShadowMode::Upright ) ImGui::SliderFloat( "Sun shadow min length", &p_spr.m_sunShadowMinLength, 0.0f, 5.0f );
+            ImGui::Checkbox( "Lit", &p_spr.m_lit );
             editTexturePath( p_ctx, p_spr.m_texture, p_spr.m_animRef );
         }
 

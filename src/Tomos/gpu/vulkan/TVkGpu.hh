@@ -41,8 +41,6 @@ namespace Tomos
         TVkBuffer m_lightBuf;
         TVkBuffer m_spriteBuf;
         TVkBuffer m_boneBuf;
-        TVkBuffer m_blobBuf;
-        TVkBuffer m_blobGridBuf;
         TVkBuffer m_sceneUBO;
     };
 

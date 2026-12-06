@@ -40,7 +40,6 @@ namespace Tomos
         std::error_code ec;
         rig->m_writeTime    = std::filesystem::last_write_time( p_path, ec );
         rig->m_groundOffset = desc.m_groundOffset;
-        rig->m_shadowMode   = desc.m_shadow.m_mode;
         const float ppu     = std::max( desc.m_pixelsPerUnit, 1e-3f );
 
         float maxExtent = 0.0f;
@@ -54,9 +53,11 @@ namespace Tomos
                 TRigPartPose&       pose = poses[ f ];
                 pose.m_pivot             = pd.m_pivot;
                 pose.m_offset            = pd.m_offset;
+                pose.m_rotation          = pd.m_rot;
                 pose.m_layer             = pd.m_layer;
+                pose.m_size              = pd.m_size;
                 if ( !pd.m_image.empty() ) pose.m_image = p_bag.loadImage( p_gpu, pd.m_image, TTexAddr::Clamp, false );
-                if ( pose.m_image != nullptr )
+                if ( pose.m_image != nullptr && pd.m_size == glm::vec2( 0.0f ) )
                     pose.m_size = glm::vec2( static_cast<float>( pose.m_image->width() ), static_cast<float>( pose.m_image->height() ) ) / ppu;
                 maxExtent = std::max( maxExtent, glm::length( pose.m_offset ) + std::max( pose.m_size.x, pose.m_size.y ) );
             }

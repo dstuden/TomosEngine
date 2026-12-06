@@ -1,6 +1,7 @@
 #include "Tomos/systems/spriterig/TSpriteRigSystem.hh"
 
 #include <cmath>
+#include <utility>
 
 #include "Tomos/core/scene/TScene.hh"
 #include "Tomos/core/scene/TSceneNode.hh"
@@ -138,7 +139,7 @@ namespace Tomos
         }
     }
 
-    void TSpriteRigSystem::populate( TFrameState& p_state, const TPopulateCtx&  )
+    void TSpriteRigSystem::populate( TFrameState& p_state, const TPopulateCtx& )
     {
         TOMOS_HEAP_PROBE( "spriterig.populate" );
         if ( m_rigs.empty() ) return;
@@ -148,59 +149,54 @@ namespace Tomos
         glm::vec4 camPlanes[ 6 ];
         extractFrustumPlanes( p_state.m_viewProj, camPlanes );
 
-        const auto firstOwn = static_cast<uint32_t>( p_state.m_sprites.size() );
-
         for ( const auto& [ rc, entry ] : m_rigs )
         {
-            const TSceneNode* node = entry.m_node;
             if ( !rc->m_visible ) continue;
             const TSpriteRigAsset* asset = rig( rc->m_rigPath );
             if ( asset == nullptr ) continue;
 
-            const glm::vec3 feet   = glm::vec3( node->m_transform.getGlobalMatrix()[ 3 ] ) - glm::vec3( 0.0f, asset->m_groundOffset, 0.0f );
+            const glm::vec3 feet   = glm::vec3( entry.m_node->m_transform.getGlobalMatrix()[ 3 ] ) - glm::vec3( 0.0f, asset->m_groundOffset, 0.0f );
             const glm::vec3 centre = feet + glm::vec3( 0.0f, asset->m_radius * 0.5f, 0.0f );
 
-            const TAABB bounds{ centre - glm::vec3( asset->m_radius ), centre + glm::vec3( asset->m_radius ) };
-            if ( !aabbIntersectsFrustum( bounds, camPlanes ) ) continue;
+            if ( !aabbIntersectsFrustum( { centre - glm::vec3( asset->m_radius ), centre + glm::vec3( asset->m_radius ) }, camPlanes ) ) continue;
 
             const TRigClip*    clip   = asset->clip( rc->m_clip );
-            const TDrawnFacing drawn  = drawnFacing( rc->m_heading, p_state.m_viewInv );
-            const size_t       facing = static_cast<size_t>( drawn.m_facing );
-            const float        flip   = drawn.m_mirror ? -1.0f : 1.0f;
+            const TDrawnFacing facing = drawnFacing( rc->m_heading, p_state.m_viewInv );
+            const float        flip   = facing.m_mirror ? -1.0f : 1.0f;
 
             for ( size_t part = 0; part < asset->m_parts.size(); ++part )
             {
-                const TRigPartPose& pose = asset->m_parts[ part ][ facing ];
-                if ( pose.m_image == nullptr ) continue;
-                if ( p_state.m_sprites.size() >= g_kMaxSprites ) break;
+                const TRigPartPose& pose    = asset->m_parts[ part ][ static_cast<size_t>( facing.m_facing ) ];
+                const auto          skin    = rc->m_skins.empty() ? rc->m_skins.end() : rc->m_skins.find( asset->m_partNames[ part ] );
+                const bool          skinned = skin != rc->m_skins.end();
+                if ( skinned && !skin->second.m_visible ) continue;
+                const TVkImage* image = skinned && skin->second.m_image != nullptr ? skin->second.m_image : pose.m_image;
+                if ( image == nullptr || pose.m_size == glm::vec2( 0.0f ) ) continue;
 
-                const TRigKey   key  = clip != nullptr ? asset->sample( *clip, part, rc->m_time ) : TRigKey{};
-                const glm::vec2 size = pose.m_size * key.m_scale;
+                const TRigKey   key      = clip != nullptr ? asset->sample( *clip, part, rc->m_time ) : TRigKey{};
+                const glm::vec2 size     = pose.m_size * key.m_scale;
+                const float     rotation = pose.m_rotation + key.m_rotation;
+                glm::vec2       uvMin    = skinned ? skin->second.m_uvMin : glm::vec2( 0.0f );
+                glm::vec2       uvMax    = skinned ? skin->second.m_uvMax : glm::vec2( 1.0f );
+                if ( facing.m_mirror ) std::swap( uvMin.x, uvMax.x );
 
-                const float     c         = std::cos( key.m_rotation );
-                const float     s         = std::sin( key.m_rotation );
+                const float     c         = std::cos( rotation );
+                const float     s         = std::sin( rotation );
                 const glm::vec2 fromPivot = ( glm::vec2( 0.5f ) - pose.m_pivot ) * size;
                 const glm::vec2 centreOff = pose.m_offset + key.m_offset + glm::vec2( fromPivot.x * c - fromPivot.y * s, fromPivot.x * s + fromPivot.y * c );
 
-                TSpriteData data{};
-                data.m_position          = feet;
-                data.m_partOffset        = glm::vec2( centreOff.x * flip, centreOff.y );
-                data.m_rotation          = key.m_rotation * flip;
-                data.m_size              = size;
-                data.m_uvMin             = glm::vec2( drawn.m_mirror ? 1.0f : 0.0f, 0.0f );
-                data.m_uvMax             = glm::vec2( drawn.m_mirror ? 0.0f : 1.0f, 1.0f );
-                data.m_mode              = static_cast<uint32_t>( TBillboardMode::Cylindrical );
-                data.m_alphaCutoff       = g_kPartCutoff;
-                data.m_color             = glm::vec4( 1.0f );
-                data.m_shadowMode        = static_cast<uint32_t>( asset->m_shadowMode );
-                data.m_shadowAlphaCutoff = g_kPartCutoff;
-                data.m_textureIndex      = renderer != nullptr ? renderer->textureSlot( pose.m_image ) : 0u;
-                data.m_layerBias         = static_cast<float>( pose.m_layer ) * g_kLayerStep;
-
-                const auto index = static_cast<uint32_t>( p_state.m_sprites.size() );
-                appendSpriteBatched( p_state.m_sprites, p_state.m_spriteBatches, firstOwn, data );
-                if ( asset->m_shadowMode != TSpriteShadowMode::None ) addToBatch( p_state.m_shadowSpriteBatches, firstOwn, index );
+                const TSpriteData data{ .m_position     = feet,
+                                        .m_rotation     = rotation * flip,
+                                        .m_size         = size,
+                                        .m_partOffset   = glm::vec2( centreOff.x * flip, centreOff.y ),
+                                        .m_uvMin        = uvMin,
+                                        .m_uvMax        = uvMax,
+                                        .m_flags        = spriteFlags( rc->m_mode, rc->m_lit ),
+                                        .m_alphaCutoff  = g_kPartCutoff,
+                                        .m_textureIndex = renderer != nullptr ? renderer->textureSlot( image ) : 0u,
+                                        .m_layerBias    = static_cast<float>( pose.m_layer ) * g_kLayerStep };
+                if ( !emitSprite( p_state, data, false ) ) return;
             }
         }
     }
-}
+}  // namespace Tomos

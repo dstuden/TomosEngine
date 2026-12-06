@@ -87,19 +87,17 @@ void main()
 
     for ( uint i = 0u; i < lightCount && count < maxPerCluster; ++i )
     {
-        const Light light = lights[ i ];
-
-        if ( light.type == 1u )  // directional - affects everything
+        if ( lights[ i ].type == k_lightDirectional )  // directional - affects everything
         {
             local[ count++ ] = i;
             continue;
         }
 
         // Point / spot: conservative sphere (radius = maxRange) vs AABB.
-        const vec3  posView = ( scene.view * vec4( light.position, 1.0 ) ).xyz;
+        const vec3  posView = ( scene.view * vec4( lights[ i ].position, 1.0 ) ).xyz;
         const vec3  closest = clamp( posView, aabbMin, aabbMax );
         const vec3  d       = posView - closest;
-        const float r       = light.maxRange;
+        const float r       = lights[ i ].maxRange;
         if ( dot( d, d ) <= r * r ) local[ count++ ] = i;
     }
 

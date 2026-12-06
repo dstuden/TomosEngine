@@ -114,9 +114,6 @@ add_library(Tomos STATIC
 	src/Tomos/systems/sprite/TSpriteInstancesComponent.hh
 	src/Tomos/systems/sprite/TSpriteSystem.hh
 	src/Tomos/systems/sprite/TSpriteSystem.cc
-	src/Tomos/systems/blob/TBlobShadowComponent.hh
-	src/Tomos/systems/blob/TBlobShadowSystem.hh
-	src/Tomos/systems/blob/TBlobShadowSystem.cc
 	# Particle system
 	src/Tomos/systems/particle/TParticleEmitterComponent.hh
 	src/Tomos/systems/particle/TParticleSystem.hh
@@ -176,7 +173,6 @@ add_library(Tomos STATIC
 	src/Tomos/gpu/TGpuEnums.hh
 	src/Tomos/gpu/TRenderLimits.hh
 	src/Tomos/gpu/TBillboardMode.hh
-	src/Tomos/gpu/TSpriteShadowMode.hh
 	# Vulkan backend
 	src/Tomos/gpu/vulkan/TVkUtil.hh
 	src/Tomos/gpu/vulkan/TVkBuffer.hh
@@ -327,8 +323,6 @@ set(TOMOS_ENGINE_GLSL
 	${TOMOS_SHADER_SRC_DIR}/shadow.vert
 	${TOMOS_SHADER_SRC_DIR}/skinned.vert
 	${TOMOS_SHADER_SRC_DIR}/skinned_shadow.vert
-	${TOMOS_SHADER_SRC_DIR}/shadow_sprite.vert
-	${TOMOS_SHADER_SRC_DIR}/shadow_sprite.frag
 	${TOMOS_SHADER_SRC_DIR}/cluster_cull.comp
 	${TOMOS_SHADER_SRC_DIR}/sprite.vert
 	${TOMOS_SHADER_SRC_DIR}/sprite.frag

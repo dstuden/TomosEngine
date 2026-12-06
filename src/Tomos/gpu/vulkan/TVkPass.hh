@@ -40,7 +40,6 @@ namespace Tomos
         glm::vec4  m_ambient{ 0.0f };
         float      m_time{ 0.0f };
         float      m_padTime[ 3 ]{ 0.0f, 0.0f, 0.0f };
-        glm::vec4  m_blobGrid{ 0.0f };
     };
 
     struct alignas( 16 ) TInstanceData
@@ -55,36 +54,24 @@ namespace Tomos
 
     struct alignas( 16 ) TLightData
     {
-        glm::vec3 m_position;
-        float     m_pad0{ 0.0f };
-        glm::vec3 m_direction;
-        float     m_pad1{ 0.0f };
-        glm::vec3 m_color;
-        uint32_t  m_type;
-        float     m_intensity;
-        float     m_maxRange;
-        float     m_innerCone;
-        float     m_outerCone;
-        int32_t   m_shadowMap;
-        int32_t   m_cascadeCount{ 0 };
+        glm::vec3 m_position{};
+        float     m_maxRange{ 0.0f };
+        glm::vec3 m_direction{};
+        uint32_t  m_type{ 0 };
+        glm::vec3 m_color{};
+        float     m_intensity{ 0.0f };
+        float     m_innerCone{ 0.0f };
+        float     m_outerCone{ 0.0f };
+        int32_t   m_shadowLayer{ -1 };
+        uint32_t  m_shadowLayerCount{ 0 };
         float     m_shadowTexelSlope{ 0.0f };
         float     m_shadowFadeStart{ 0.0f };
+        float     m_pad[ 2 ]{};
         glm::vec4 m_cascadeSplits{ 0.0f };
         glm::vec4 m_cascadeTexel{ 0.0f };
-        glm::mat4 m_cascadeVP[ 4 ];
+        glm::mat4 m_shadowVP[ g_kMaxShadowLayersPerLight ]{};
     };
-    static_assert( sizeof( TLightData ) == 368, "TLightData must match common/light.glsl std430" );
-
-    struct alignas( 16 ) TBlobShadowData
-    {
-        glm::vec3 m_position{};
-        float     m_radius{ 0.5f };
-        float     m_strength{ 0.8f };
-        float     m_softness{ 0.6f };
-        float     m_pad0{ 0.0f };
-        float     m_pad1{ 0.0f };
-    };
-    static_assert( sizeof( TBlobShadowData ) == 32, "TBlobShadowData must match common/blob_shadow.glsl std430" );
+    static_assert( sizeof( TLightData ) == 496, "TLightData must match common/light.glsl std430" );
 
     struct TLightCell
     {
@@ -104,28 +91,30 @@ namespace Tomos
         TAABB m_bounds = TAABB::invalid();
     };
 
+    inline constexpr uint32_t g_kSpriteBillboardMask = 3u;
+    inline constexpr uint32_t g_kSpriteLit           = 4u;
+
+    inline constexpr uint32_t spriteFlags( TBillboardMode p_mode, bool p_lit )
+    {
+        return ( static_cast<uint32_t>( p_mode ) & g_kSpriteBillboardMask ) | ( p_lit ? g_kSpriteLit : 0u );
+    }
+
     struct alignas( 16 ) TSpriteData
     {
-        glm::vec3 m_position;
-        float     m_rotation;
-        glm::vec2 m_size;
-        glm::vec2 m_uvMin;
-        glm::vec2 m_uvMax;
-        uint32_t  m_mode;
-        float     m_alphaCutoff;
-        glm::vec4 m_color;
-        uint32_t  m_shadowMode;
-        float     m_sunShadowMinLength{ 0.0f };
-        float     m_shadowAlphaCutoff;
-        uint32_t  m_textureIndex{ 0 };
+        glm::vec3 m_position{};
+        float     m_rotation{ 0.0f };
+        glm::vec2 m_size{ 1.0f };
         glm::vec2 m_partOffset{ 0.0f };
+        glm::vec2 m_uvMin{ 0.0f };
+        glm::vec2 m_uvMax{ 1.0f };
+        glm::vec4 m_color{ 1.0f };
+        uint32_t  m_flags{ 0 };
+        float     m_alphaCutoff{ 0.5f };
+        uint32_t  m_textureIndex{ 0 };
         float     m_layerBias{ 0.0f };
-        float     m_emissive{ 0.0f };
     };
-    static_assert( sizeof( TSpriteData ) == 96 );
-    static_assert( offsetof( TSpriteData, m_partOffset ) == 80 );
-    static_assert( offsetof( TSpriteData, m_color ) == 48 );
-    static_assert( offsetof( TSpriteData, m_shadowMode ) == 64 );
+    static_assert( sizeof( TSpriteData ) == 80, "TSpriteData must match sprite.vert std430" );
+    static_assert( offsetof( TSpriteData, m_color ) == 48 && offsetof( TSpriteData, m_flags ) == 64 );
 
     struct TSpriteBatch
     {
@@ -239,11 +228,7 @@ namespace Tomos
         std::vector<TLightData>    m_lights;
         std::vector<TSpriteData>   m_sprites;
         std::vector<TSpriteBatch>  m_spriteBatches;
-        std::vector<TSpriteBatch>  m_shadowSpriteBatches;
         std::vector<TEmitterData>  m_emitters;
-        std::vector<TBlobShadowData> m_blobShadows;
-        std::vector<uint32_t>        m_blobGrid;
-        glm::vec4                    m_blobGridParams{ 0.0f };
         std::vector<const TVkImage*> m_particleTextures;
 
         void beginPopulate()
@@ -260,11 +245,7 @@ namespace Tomos
             m_lights.clear();
             m_sprites.clear();
             m_spriteBatches.clear();
-            m_shadowSpriteBatches.clear();
             m_emitters.clear();
-            m_blobShadows.clear();
-            m_blobGrid.clear();
-            m_blobGridParams = glm::vec4( 0.0f );
         }
     };
 }

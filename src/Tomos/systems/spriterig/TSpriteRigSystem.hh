@@ -16,8 +16,8 @@ namespace Tomos
     class TSceneNode;
     class TVkGpu;
 
-    // Plays sprite rigs into the frame's sprite buffer (one record per part, plus a body
-    // shadow), facing the camera-relative direction of each rig's heading. Rig JSON files hot-reload.
+    // Plays sprite rigs into the frame's sprite buffer (one record per part), facing the
+    // camera-relative direction of each rig's heading. Rig JSON files hot-reload.
     class TSpriteRigSystem : public TTypedSystem<TSpriteRigComponent>
     {
     public:

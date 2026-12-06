@@ -8,7 +8,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include "Tomos/gpu/TSpriteShadowMode.hh"
 #include "Tomos/systems/spriterig/TSpriteRigComponent.hh"
 
 namespace Tomos
@@ -23,7 +22,8 @@ namespace Tomos
         glm::vec2       m_size{ 1.0f };
         glm::vec2       m_pivot{ 0.5f };
         glm::vec2       m_offset{ 0.0f };
-        int             m_layer = 0;
+        float           m_rotation = 0.0f;
+        int             m_layer    = 0;
     };
 
     struct TRigKey
@@ -46,6 +46,8 @@ namespace Tomos
         std::string m_image;
         glm::vec2   m_pivot{ 0.5f };
         glm::vec2   m_offset{ 0.0f };
+        glm::vec2   m_size{ 0.0f };
+        float       m_rot   = 0.0f;
         int         m_layer = 0;
     };
 
@@ -71,18 +73,12 @@ namespace Tomos
         std::unordered_map<std::string, std::vector<TRigKeyDesc>> m_tracks;
     };
 
-    struct TRigShadowDesc
-    {
-        TSpriteShadowMode m_mode = TSpriteShadowMode::Upright;
-    };
-
     struct TRigDesc
     {
         float                                         m_pixelsPerUnit = 100.0f;
         float                                         m_groundOffset  = 0.0f;
         std::unordered_map<std::string, TRigPartDesc> m_parts;
         std::unordered_map<std::string, TRigClipDesc> m_clips;
-        TRigShadowDesc                                m_shadow;
     };
 
     class TSpriteRigAsset
@@ -98,9 +94,8 @@ namespace Tomos
         std::vector<std::array<TRigPartPose, 3>>  m_parts;
         std::unordered_map<std::string, TRigClip> m_clips;
 
-        float             m_groundOffset = 0.0f;
-        float             m_radius       = 1.0f;
-        TSpriteShadowMode m_shadowMode   = TSpriteShadowMode::Upright;
+        float m_groundOffset = 0.0f;
+        float m_radius       = 1.0f;
 
         std::filesystem::path           m_path;
         std::filesystem::file_time_type m_writeTime{};

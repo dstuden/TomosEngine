@@ -282,10 +282,10 @@ the rebuilt swapchain.
 | `TCameraSystem::populate`        | Active camera node                                                        | View / proj / near / far                            |
 | `TMeshSystem::populate`          | `TMeshComponent`s                                                         | `m_instances`, `m_drawCalls`, `m_bones`             |
 | `TLightSystem::populate`         | `TLightComponent`s                                                        | `m_lights` (+ shadow slot / light VP)               |
-| `TSpriteSystem::populate`        | `TSpriteComponent`s                                                       | `m_sprites`, `m_spriteBatches` (grouped by texture) |
+| `TSpriteSystem::populate`        | `TSpriteComponent`s                                                       | `m_sprites`, `m_spriteBatches` (cutout, then blend) |
 | `TParticleSystem::populate`      | `TParticleEmitterComponent`s                                              | `m_emitters`, `m_particleDt`, `m_particleTextures`  |
 | `startFrame`                     | `TFrameState`                                                             | GPU UBO / SSBOs                                     |
-| Shadow pass                      | Lights with `m_shadowMap ≥ 0` (point: 6 faces), draws with `m_castShadow` | Depth array layers                                  |
+| Shadow pass                      | Lights with `m_shadowLayerCount > 0`, draws with `m_castShadow`           | Depth array layers                                  |
 | Cluster cull                     | Lights + view frustum params                                              | Per-cluster light lists                             |
 | Forward pass                     | Draws + materials + cluster lists + shadows                               | HDR color + depth                                   |
 | Post stack                       | HDR + depth                                                               | Tonemapped LDR (swapchain or editor scene color)    |
@@ -892,9 +892,9 @@ collides with an engine shader (flat `shaders/<name>.spv`).
 | `forward.vert`                                                                  | Vertex   | World pos / normal / UV / view depth                   |
 | `skinned.vert`                                                                  | Vertex   | 4-influence GPU skinning → world pos/normal            |
 | `forward.frag`                                                                  | Fragment | Cluster lookup + GGX + PCF shadows                     |
-| `common/mesh_vert.glsl` / `common/mesh_shading.glsl` | Includes | Shared mesh vertex transform and clustered GGX shading (forward and game mesh techniques) |
+| `common/lighting.glsl` / `common/mesh_vert.glsl` / `common/mesh_shading.glsl` | Includes | Clustered GGX + shadows (`shadeSurface`, also used by lit sprites), mesh vertex transform, material bindings |
 | `sprite.vert`                                                                   | Vertex   | Vertex-pulled billboard quads from the sprite SSBO     |
-| `sprite.frag`                                                                   | Fragment | Unlit textured tint, alpha-blended                     |
+| `sprite.frag`                                                                   | Fragment | Texture × tint, `shadeSurface` when lit; cutout / blend |
 | `particle_sim.comp`                                                             | Compute  | Update / emit / free-list GPU particle pool            |
 | `particle.vert`                                                                 | Vertex   | Vertex-pulled spherical billboards from particle pool  |
 | `particle.frag`                                                                 | Fragment | Soft disc × tint, additive blend                       |
@@ -920,8 +920,7 @@ collides with an engine shader (flat `shaders/<name>.spv`).
 | 4       | SSBO                 | light index list        |
 | 5       | sampler2DArrayShadow | shadow maps             |
 | 6       | SSBO                 | bone palette (`mat4[]`) |
-| 7       | SSBO                 | blob shadows (`TBlobShadowData[]`) |
-| 8       | SSBO                 | blob grid (`uint[]`: per-cell offset/count, then indices) |
+| 7       | SSBO                 | sprites (`TSpriteData[]`) |
 
 
 **Forward graphics — set 1** (per material, `layouts().m_material`):
@@ -933,16 +932,9 @@ collides with an engine shader (flat `shaders/<name>.spv`).
 | 1–4     | textures (base, MR, emission, normal) |
 
 
-**Sprite graphics — set 0:**
-
-
-| Binding | Type | Contents                  |
-| ------- | ---- | ------------------------- |
-| 0       | UBO  | `TSceneUBO` (view / proj) |
-| 1       | SSBO | sprite instances          |
-
-
-**Sprite graphics — set 1:** binding 0 = one `sampler2D` (batch texture).
+**Sprite graphics** use the forward pipeline layout: sprites come from set 0 binding 7 and
+textures from the bindless table (set 2) via `TSpriteData::m_textureIndex`. The cutout and blend
+pipelines differ only in the `sprite.frag` specialization constants `kAlphaToCoverage` / `kBlend`.
 
 **Cluster compute — set 0:** scene UBO, lights, grid, indices, atomic counter.
 
@@ -953,7 +945,7 @@ per texture slot (8).
 
 **Particle draw — set 0:** scene UBO, particle pool, compacted draw indices,
 `TParticleTexBuckets` (the vertex shader adds `offsets[texIndex]` to
-`gl_InstanceIndex`). Set 1 = the batch texture, same as sprites.
+`gl_InstanceIndex`). Set 1 = the batch texture (`m_spriteTexLayout`).
 
 Layouts live in `TVkClusteredRenderer::createLayouts`.
 
@@ -1015,7 +1007,7 @@ The contract every technique shares (the forward pipeline layout):
 
 | Set | Binding | Contents |
 |-----|---------|----------|
-| 0 | 0–8 | Scene: `TSceneUBO`, instances, lights, light grid, light indices, shadow maps, bones, blob shadows, blob grid ([set 0 table](#descriptor-contracts-must-stay-in-sync-with-c)) |
+| 0 | 0–7 | Scene: `TSceneUBO`, instances, lights, light grid, light indices, shadow maps, bones, sprites ([set 0 table](#descriptor-contracts-must-stay-in-sync-with-c)) |
 | 1 | 0–4 | Material UBO and its four textures |
 | 1 | 5 | Optional read-only storage buffer from `TVkMaterialDesc::m_storageData`; its layout is the technique's |
 | 2 | 0 | Bindless texture table (`renderer->textureSlot( image )`) |
@@ -1080,7 +1072,7 @@ gpu()->renderer()->removeRenderHook( hook );
 | Type        | `m_type` in GPU | Shadow support                                                                 |
 | ----------- | --------------- | ------------------------------------------------------------------------------ |
 | Point       | 0               | Yes — 6 consecutive array layers (cubemap faces), far = `m_maxRange`           |
-| Directional | 1               | Yes — 4 CSM cascades (stable bounding spheres + texel snap), consecutive layers; plus blob shadows |
+| Directional | 1               | Yes — 4 CSM cascades (stable bounding spheres + texel snap), consecutive layers |
 | Spot        | 2               | Yes — perspective VP from outer cone, one array layer                          |
 
 
@@ -1103,31 +1095,35 @@ Directional casters consume **4 layers** (`g_kDirShadowCascades` in `TDirShadow.
   `g_kDirShadowSplitLambda`, `g_kDirShadowFadeFraction`, `g_kDirShadowCasterReach`. A cascade is the bounding sphere of its frustum slice (radius
   depends only on the projection), snapped to texels in an origin-anchored light view, so
   shadows do not shimmer as the camera moves. The sun node position is ignored.
-- PCF / cascade blend / bias: `common/shadow.glsl` (3×3 bilinear taps; normal offset of
-  `k_shadowNormalOffset` texels plus `k_shadowLightOffset` toward the light, in world units).
-  Used by every mesh technique via `common/mesh_shading.glsl`.
-- Point cubemap: `g_kPointShadowNear` and `g_kPointShadowTanHalf` in `TPointShadow.hh` (must
-  match `point_shadow.glsl`). Faces are padded past 90° so filter taps stay inside a face.
-  Far plane is the light’s `m_maxRange`.
+- Layers: a shadowed light owns `m_shadowLayerCount` consecutive layers from `m_shadowLayer`,
+  each with its own `TLightData::m_shadowVP[i]` (point 6 faces, directional 4 cascades, spot 1).
+  The shadow pass and `sampleShadowLayer` treat every layer the same, so a new shadow type only
+  needs its matrices in `TLightSystem`.
+- PCF / cascade blend / bias: `common/shadow.glsl`. 3×3 bilinear PCF, `k_cascadeBlend` cross-fades
+  cascades. Receivers move `k_shadowNormalOffset` texels along the normal and
+  `k_shadowLightOffset` toward the light (texel size in world units from `m_shadowTexelSlope`).
+  Every lit shader gets it through `shadeSurface` in `common/lighting.glsl`.
+- Point cubemap: `g_kPointShadowNear`, `g_kPointShadowEdgeTexels` and `g_kPointShadowTanHalf` in
+  `TPointShadow.hh`. Faces are padded past 90° so PCF taps stay inside their face; the shader
+  picks the face with `pointShadowFace` (same order as `pointShadowFaceVP`). Far plane is the
+  light’s `m_maxRange`.
 - Raster depth bias: shadow pipeline state in `TVkClusteredRenderer::createGraphicsPipelines`.
 - Resolution / layer count: `g_kShadowMapSize` / `g_kMaxShadowMaps`.
-- Blob shadows: `common/blob_shadow.glsl` (`k_blobRise`, `k_blobDrop`) and the grid limits
-  `g_kBlobGrid*` in `TRenderLimits.hh`. Any system may append to `TFrameState::m_blobShadows`
-  before `TSystemOrder::g_blobShadow`; `TBlobShadowSystem` bins them.
 
-Meshes opt into casting via `TMeshComponent::m_castShadow` (default true).
+Only meshes cast shadows: `TMeshComponent::m_castShadow` (default true).
 Ambient comes only from lights of type `TLightType::Ambient`: `TLightSystem` sums their
 `color × intensity` into `TFrameState::m_ambient` → `SceneUBO.ambient` (they never enter the
 light list, clusters or shadows). No ambient light → no fill.
 
-**Lit sprites.** Sprites use the same scene set as meshes (sprite pipeline layout: set 0 scene,
-set 1 bindless textures, set 2 sprite SSBO) and `common/lighting.glsl`: ambient + clustered
-lights, diffuse only and mostly omnidirectional (`k_directional` in `sprite.frag`), no shadow
-maps, but blob shadows darken the sun on them. `TSpriteComponent::m_emissive` (0..1) mixes toward fullbright.
+**Lit sprites.** Sprites are unlit by default (texture × tint). With `TSpriteComponent::m_lit`
+(or `TSpriteRigComponent::m_lit`) they go through `shadeSurface` like meshes (ambient, clustered
+lights and shadow maps) as a rough dielectric whose normal faces the camera. Sprites never cast
+shadows.
 
 **Shader includes.** `common/lighting.glsl` holds the scene UBO, light buffers, shadows, BRDF,
-`lightIncidence`, `shadeLight`, `clusterAt` and `applyDebugView`; `common/mesh_shading.glsl` adds
-the material bindings and `shadeSurface` for mesh techniques.
+`lightIncidence`, `shadeLight`, `shadeSurface`, `clusterAt` and `applyDebugView`;
+`common/mesh_shading.glsl` adds the material bindings and a `shadeSurface` overload that reads the
+mesh varyings.
 
 **Tonemap / grade / vignette.** `TPostTonemap` (always last) applies exposure → ACES-fitted
 curve → lift/gamma/gain, contrast, saturation and tint (display space) → vignette. Fields are
@@ -1253,8 +1249,8 @@ scene().addChild( &node );
 **Flipbook.** A sprite sheet animates without a script: `m_flipbook` splits the `m_uvMin..m_uvMax`
 region into `m_columns × m_rows` frames and plays `m_frameCount` of them at `m_fps`, row by row from
 the top left (`m_loop`, else it holds the last frame; `m_phase` offsets the clock to desync
-copies). The frame comes from the frame clock in populate, so the component is never written:
-static grid sprites stay static and pausing freezes it.
+copies). The frame comes from the frame clock in populate, so the component is never written and
+pausing freezes it.
 
 ```cpp
 sprite.m_flipbook = { .m_columns = 6, .m_frameCount = 6, .m_fps = 9.0f };  // a 6-frame strip
@@ -1277,7 +1273,7 @@ Alpha modes (`TSpriteAlphaMode`, the sprite analogue of material `TMatAlpha`):
 | `Cutout` (default)   | Test + **write** for texels >= `m_alphaCutoff`    | With opaque meshes, before blend meshes                 | GIF/video boards, hard-edged icons, foliage |
 | `Blend`              | Test only, no write                              | Back-to-front after blend meshes, before particles      | Glows, fades, anything with tint alpha < 1 |
 
-Sprites draw in the same forward HDR/depth pass as meshes (unlit pipelines).
+Sprites draw in the same forward HDR/depth pass as meshes.
 Cutout writes depth so later blend/particles can occlude correctly. With MSAA
 (typically 4x), the cutout pipeline enables **alpha-to-coverage** and the
 fragment shader outputs screen-space coverage around `m_alphaCutoff` so
@@ -1287,17 +1283,17 @@ still see sprite depth/color.
 
 How it flows through the frame:
 
-1. `TSpriteSystem::populate` collects visible sprites into `TFrameState::m_sprites` /
-  `m_spriteBatches`: cutout sprites first (sorted by texture only — depth handles order),
-   then blend sprites **back-to-front** (ties by texture). Consecutive same-texture runs
-   of the same mode become one batch / draw.
-2. `TVkGpu::startFrame` uploads them into the per-frame sprite SSBO (`g_kMaxSprites = 10 000`).
+1. `TSpriteSystem::populate` collects sprites in the camera frustum into `TFrameState::m_sprites` /
+  `m_spriteBatches`: cutout sprites first (depth handles order), then blend sprites
+   **back-to-front**. Consecutive sprites of the same mode become one instanced draw; textures
+   are bindless, so they never split a batch.
+2. `TVkGpu::startFrame` uploads them into the per-frame sprite SSBO (`g_kMaxSprites = 32 768`).
 3. `recordForwardPass` draws cutout batches after opaque/mask meshes, then blend
    batches after sorted blend meshes. `sprite.vert` expands each instance into a
-   quad (vertex pulling — no vertex buffers); `sprite.frag` samples texture × tint - 
-   blend discards below cutoff; cutout outputs coverage alpha for MSAA A2C.
+   quad (vertex pulling — no vertex buffers); `sprite.frag` samples texture × tint, shades it
+   when lit, discards blend texels below 1/255 and outputs coverage alpha for MSAA A2C on cutout.
 
-Sprites are lit (see **Lit sprites**) and cast shadows per `TSpriteComponent::m_shadowMode`.
+Sprites are unlit unless `m_lit` is set (see **Lit sprites**) and never cast shadows.
 
 > Limitations (no OIT): blend meshes and blend sprites are two separately sorted
 > groups (painter's order between them); overlapping translucent sprites are
@@ -1605,7 +1601,7 @@ it for move-up). Toggles `TSceneManager::setSimulationPlaying` /
 `isSimulationPlaying` via `TSceneEditorContext::syncSimulationFlag`, which also
 calls `TTime::setPaused(!playing)` so shader / wall-clock `dt` freezes with ECS.
 When paused, each system runs only the phases its `pausedPhases()` lists: animation and animated
-textures keep `update`, the camera, mesh (bones) and sprite (grid) systems keep `lateUpdate`, so
+textures keep `update`, the camera and mesh (bones) systems keep `lateUpdate`, so
 clips/GIFs preview in edit mode with a valid active camera; scripts, physics and audio stop, layer
 events no longer reach the systems, and transforms and `TFrameState` populate as usual. Animated texture
 uploads are fence-gated (`frameNumber + g_kFramesInFlight`) so GIF/video frame
@@ -1924,8 +1920,7 @@ keep raw pointers into the old scene’s level store across `switchPoint`.
    translation), with alpha blending and no depth writes. Overlapping
    translucent surfaces can still look wrong — use Mask for cutouts when possible.
 6. **Point lights cast cubemap shadows** when `m_castShadow` is set: six
-  consecutive shadow-array layers, face VPs from `TPointShadow.hh` /
-   `point_shadow.glsl`. Spot uses one layer; directional uses **4 CSM
+  consecutive shadow-array layers, face VPs from `TPointShadow.hh`. Spot uses one layer; directional uses **4 CSM
    cascades** (`TDirShadow.hh`) fitted to the camera frustum along the light
    direction. Direction / spot direction comes from the node's local **-Z**.
    Rotate the sun for aim; translating the sun node does not move the

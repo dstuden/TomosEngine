@@ -10,8 +10,9 @@
 
 namespace Tomos
 {
-    // (one 90 deg face each). Face order and up vectors must match point_shadow.glsl.
+    // Face order must match pointShadowFace in common/shadow.glsl.
     inline constexpr uint32_t g_kPointShadowFaces      = 6;
+    static_assert( g_kPointShadowFaces <= g_kMaxShadowLayersPerLight );
     inline constexpr float    g_kPointShadowNear       = 0.1f;
     inline constexpr float    g_kPointShadowEdgeTexels = 3.0f;
     inline constexpr float    g_kPointShadowTanHalf =

@@ -164,8 +164,6 @@ namespace Tomos
             frame.m_lightBuf    = TVkBuffer{};
             frame.m_spriteBuf       = TVkBuffer{};
             frame.m_boneBuf         = TVkBuffer{};
-            frame.m_blobBuf         = TVkBuffer{};
-            frame.m_blobGridBuf     = TVkBuffer{};
             frame.m_sceneUBO        = TVkBuffer{};
 
             vkDestroySemaphore( m_device, frame.m_imgReady, nullptr );
@@ -529,8 +527,6 @@ namespace Tomos
             frame.m_lightBuf                = TVkBuffer( m_device, m_physDevice, g_kMaxLights * sizeof( TLightData ), kCpuStorage );
             frame.m_spriteBuf               = TVkBuffer( m_device, m_physDevice, g_kMaxSprites * sizeof( TSpriteData ), kCpuStorage );
             frame.m_boneBuf                 = TVkBuffer( m_device, m_physDevice, g_kMaxBonesPerFrame * sizeof( glm::mat4 ), kCpuStorage );
-            frame.m_blobBuf                 = TVkBuffer( m_device, m_physDevice, g_kMaxBlobShadows * sizeof( TBlobShadowData ), kCpuStorage );
-            frame.m_blobGridBuf             = TVkBuffer( m_device, m_physDevice, g_kBlobGridWords * sizeof( uint32_t ), kCpuStorage );
             frame.m_sceneUBO    = TVkBuffer( m_device, m_physDevice, sizeof( TSceneUBO ), TBufUsage::Uniform );
         }
     }

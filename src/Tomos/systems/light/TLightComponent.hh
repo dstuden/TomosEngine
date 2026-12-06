@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <glm/glm.hpp>
 
 #include "Tomos/systems/TComponent.hh"
@@ -7,12 +8,12 @@
 
 namespace Tomos
 {
-    enum class TLightType
+    enum class TLightType : uint32_t
     {
-        Point,
-        Directional,
-        Spot,
-        Ambient,  // uniform fill: color x intensity added to every lit surface; position/range/shadow ignored
+        Point       = 0,
+        Directional = 1,
+        Spot        = 2,
+        Ambient     = 3,  // uniform fill: color x intensity added to every lit surface; position/range/shadow ignored
     };
 
     class TOMOS_ANN( Reflect::ComponentMeta{ "light", "Light" } ) TLightComponent : public TComponent

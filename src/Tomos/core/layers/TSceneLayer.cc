@@ -8,7 +8,6 @@
 #include "Tomos/systems/animation/TAnimationSystem.hh"
 #include "Tomos/systems/asset/TAssetSystem.hh"
 #include "Tomos/systems/audio/TAudioSystem.hh"
-#include "Tomos/systems/blob/TBlobShadowSystem.hh"
 #include "Tomos/systems/camera/TCameraSystem.hh"
 #include "Tomos/systems/light/TLightSystem.hh"
 #include "Tomos/systems/mesh/TMeshSystem.hh"
@@ -48,7 +47,6 @@ namespace Tomos
         ensure<TColorGradeSystem>( ecs, TSystemOrder::g_colorGrade );
         ensure<TSpriteSystem>( ecs, TSystemOrder::g_sprite );
         ensure<TSpriteRigSystem>( ecs, TSystemOrder::g_spriteRig );
-        ensure<TBlobShadowSystem>( ecs, TSystemOrder::g_blobShadow );
         ensure<TParticleSystem>( ecs, TSystemOrder::g_particle );
         ensure<TAudioSystem>( ecs, TSystemOrder::g_audio );
     }

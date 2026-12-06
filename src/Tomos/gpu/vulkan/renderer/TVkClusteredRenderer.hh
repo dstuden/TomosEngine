@@ -99,7 +99,6 @@ namespace Tomos
             TVkBuffer       m_texDrawCmdBuf;
             VkDescriptorSet m_sceneSet        = VK_NULL_HANDLE;
             VkDescriptorSet m_cullSet         = VK_NULL_HANDLE;
-            VkDescriptorSet m_spriteSet       = VK_NULL_HANDLE;
             VkDescriptorSet m_particleSimSet  = VK_NULL_HANDLE;
             VkDescriptorSet m_particleDrawSet = VK_NULL_HANDLE;
         };
@@ -109,7 +108,6 @@ namespace Tomos
         void                       createHdr();
         void                       createSceneColor();
         void                       createShadowResources();
-        void                       createParticleResources();
         void                       createLayouts();
         void                       createFrameResources();
         void                       createPipelineLayouts();
@@ -131,7 +129,7 @@ namespace Tomos
         void recordShadowPasses( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
         void recordClusterCull( VkCommandBuffer p_cmd, const TFrameResources& p_frame );
         void recordForwardPass( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
-        void recordSprites( VkCommandBuffer p_cmd, const TFrameState& p_state, const TFrameResources& p_frame, bool p_blend );
+        void recordSprites( VkCommandBuffer p_cmd, const TFrameState& p_state, bool p_blend );
         void recordParticleSim( VkCommandBuffer p_cmd, uint32_t p_frameIndex, TFrameResources& p_frame, uint32_t p_emitterCount );
         void recordParticlePass( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state, const TFrameResources& p_frame );
         void recordPost( VkCommandBuffer p_cmd, uint32_t p_frameIndex, const TFrameState& p_state );
@@ -180,7 +178,6 @@ namespace Tomos
 
         VkDescriptorSetLayout m_sceneLayout        = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_cullLayout         = VK_NULL_HANDLE;
-        VkDescriptorSetLayout m_spriteSetLayout    = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_spriteTexLayout    = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_particleSimLayout  = VK_NULL_HANDLE;
         VkDescriptorSetLayout m_particleDrawLayout = VK_NULL_HANDLE;
@@ -188,14 +185,11 @@ namespace Tomos
         VkPipelineLayout m_shadowPipeLayout       = VK_NULL_HANDLE;
         VkPipelineLayout m_cullPipeLayout         = VK_NULL_HANDLE;
         VkPipelineLayout m_forwardPipeLayout      = VK_NULL_HANDLE;
-        VkPipelineLayout m_spritePipeLayout       = VK_NULL_HANDLE;
-        VkPipelineLayout m_shadowSpritePipeLayout = VK_NULL_HANDLE;
         VkPipelineLayout m_particleSimPipeLayout  = VK_NULL_HANDLE;
         VkPipelineLayout m_particleDrawPipeLayout = VK_NULL_HANDLE;
 
         VkPipeline m_shadowPipeline        = VK_NULL_HANDLE;
         VkPipeline m_skinnedShadowPipeline = VK_NULL_HANDLE;
-        VkPipeline m_shadowSpritePipeline  = VK_NULL_HANDLE;
         VkPipeline m_cullPipeline          = VK_NULL_HANDLE;
         VkPipeline m_spriteCutoutPipeline  = VK_NULL_HANDLE;
         VkPipeline m_spriteBlendPipeline   = VK_NULL_HANDLE;

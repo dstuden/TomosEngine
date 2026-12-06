@@ -26,7 +26,6 @@ namespace Tomos
         createShadowResources();
         createLayouts();
         m_textureTable.create( m_gpu.device(), m_gpu.defaultTexture(), g_kMaxSpriteTextures, g_kFramesInFlight );
-        createParticleResources();
         createFrameResources();
         createPipelines();
         initPostStack();
@@ -50,14 +49,11 @@ namespace Tomos
         vkDestroyPipelineLayout( device, m_shadowPipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_cullPipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_forwardPipeLayout, nullptr );
-        vkDestroyPipelineLayout( device, m_spritePipeLayout, nullptr );
-        vkDestroyPipelineLayout( device, m_shadowSpritePipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_particleSimPipeLayout, nullptr );
         vkDestroyPipelineLayout( device, m_particleDrawPipeLayout, nullptr );
 
         vkDestroyDescriptorSetLayout( device, m_sceneLayout, nullptr );
         vkDestroyDescriptorSetLayout( device, m_cullLayout, nullptr );
-        vkDestroyDescriptorSetLayout( device, m_spriteSetLayout, nullptr );
         vkDestroyDescriptorSetLayout( device, m_spriteTexLayout, nullptr );
         m_textureTable.destroy();
         vkDestroyDescriptorSetLayout( device, m_particleSimLayout, nullptr );
@@ -387,8 +383,7 @@ namespace Tomos
                 { 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
                 { 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
                 { 6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr },
-                { 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
-                { 8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                { 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr },
         } );
 
         m_cullLayout = makeLayout( {
@@ -397,11 +392,6 @@ namespace Tomos
                 { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
                 { 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
                 { 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
-        } );
-
-        m_spriteSetLayout = makeLayout( {
-                { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr },
-                { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr },
         } );
 
         m_spriteTexLayout = makeLayout( {
@@ -427,8 +417,6 @@ namespace Tomos
                 { 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr },
         } );
     }
-
-    void TVkClusteredRenderer::createParticleResources() {}
 
     void TVkClusteredRenderer::createFrameResources()
     {
@@ -480,22 +468,21 @@ namespace Tomos
             m_gpu.uploadBuffer( frame.m_texBucketBuf, &buckets, sizeof( buckets ) );
             m_gpu.uploadBuffer( frame.m_texDrawCmdBuf, texCmds.data(), texCmds.size() * sizeof( TParticleTexDrawCmd ) );
 
-            const VkDescriptorSetLayout layouts[] = { m_sceneLayout, m_cullLayout, m_spriteSetLayout, m_particleSimLayout, m_particleDrawLayout };
-            VkDescriptorSet             sets[ 5 ]{};
+            const std::array                            layouts{ m_sceneLayout, m_cullLayout, m_particleSimLayout, m_particleDrawLayout };
+            std::array<VkDescriptorSet, layouts.size()> sets{};
 
             VkDescriptorSetAllocateInfo ai{};
             ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
             ai.descriptorPool     = m_gpu.descPool();
-            ai.descriptorSetCount = 5;
-            ai.pSetLayouts        = layouts;
-            if ( vkAllocateDescriptorSets( device, &ai, sets ) != VK_SUCCESS )
+            ai.descriptorSetCount = static_cast<uint32_t>( layouts.size() );
+            ai.pSetLayouts        = layouts.data();
+            if ( vkAllocateDescriptorSets( device, &ai, sets.data() ) != VK_SUCCESS )
                 throw std::runtime_error( "[TVkClusteredRenderer] Failed to allocate descriptor sets" );
 
             frame.m_sceneSet        = sets[ 0 ];
             frame.m_cullSet         = sets[ 1 ];
-            frame.m_spriteSet       = sets[ 2 ];
-            frame.m_particleSimSet  = sets[ 3 ];
-            frame.m_particleDrawSet = sets[ 4 ];
+            frame.m_particleSimSet  = sets[ 2 ];
+            frame.m_particleDrawSet = sets[ 3 ];
 
             VkDescriptorBufferInfo sceneB{ gpuFrame.m_sceneUBO.handle(), 0, sizeof( TSceneUBO ) };
             VkDescriptorBufferInfo instB{ gpuFrame.m_instanceBuf.handle(), 0, gpuFrame.m_instanceBuf.size() };
@@ -505,8 +492,6 @@ namespace Tomos
             VkDescriptorBufferInfo cntB{ frame.m_counter.handle(), 0, frame.m_counter.size() };
             VkDescriptorBufferInfo sprB{ gpuFrame.m_spriteBuf.handle(), 0, gpuFrame.m_spriteBuf.size() };
             VkDescriptorBufferInfo boneB{ gpuFrame.m_boneBuf.handle(), 0, gpuFrame.m_boneBuf.size() };
-            VkDescriptorBufferInfo blobB{ gpuFrame.m_blobBuf.handle(), 0, gpuFrame.m_blobBuf.size() };
-            VkDescriptorBufferInfo blobGridB{ gpuFrame.m_blobGridBuf.handle(), 0, gpuFrame.m_blobGridBuf.size() };
             VkDescriptorImageInfo  shadowI{ m_shadowMaps[ i ].sampler(), m_shadowMaps[ i ].view(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
             VkDescriptorBufferInfo simUboB{ frame.m_particleSimUBO.handle(), 0, sizeof( TParticleSimUBO ) };
@@ -519,7 +504,7 @@ namespace Tomos
             VkDescriptorBufferInfo compactB{ frame.m_compactDrawIndexBuf.handle(), 0, frame.m_compactDrawIndexBuf.size() };
             VkDescriptorBufferInfo texCmdB{ frame.m_texDrawCmdBuf.handle(), 0, frame.m_texDrawCmdBuf.size() };
 
-            const std::array<VkWriteDescriptorSet, 29> writes{ {
+            const std::array<VkWriteDescriptorSet, 26> writes{ {
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &sceneB,
                       nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &instB, nullptr },
@@ -530,17 +515,12 @@ namespace Tomos
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shadowI, nullptr,
                       nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 6, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &boneB, nullptr },
-                    { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 7, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &blobB, nullptr },
-                    { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 8, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &blobGridB,
-                      nullptr },
+                    { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_sceneSet, 7, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &sprB, nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_cullSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &sceneB, nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_cullSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &lightB, nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_cullSet, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &gridB, nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_cullSet, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &idxB, nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_cullSet, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &cntB, nullptr },
-                    { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_spriteSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &sceneB,
-                      nullptr },
-                    { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_spriteSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &sprB, nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_particleSimSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &simUboB,
                       nullptr },
                     { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, frame.m_particleSimSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &partB,

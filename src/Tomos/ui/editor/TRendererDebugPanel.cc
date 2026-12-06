@@ -85,10 +85,7 @@ namespace Tomos
         ImGui::Text( "Emitters:   %zu (GPU pool %u)", state.m_emitters.size(), g_kMaxParticles );
         ImGui::Text( "Bones:      %zu uploaded", state.m_bones.size() );
 
-        int shadowCasters = 0;
-        for ( const auto& l : state.m_lights )
-            if ( l.m_shadowMap >= 0 ) ++shadowCasters;
-        ImGui::Text( "Shadow maps: %d / %u", shadowCasters, g_kMaxShadowMaps );
+        ImGui::Text( "Shadow layers: %u / %u", state.m_shadowSlotsUsed, g_kMaxShadowMaps );
         ImGui::Checkbox( "Overlay lights", &p_ctx.m_overlayLights );
 
         if ( ImGui::CollapsingHeader( "Lights" ) )
@@ -114,12 +111,12 @@ namespace Tomos
                     ImGui::TableNextColumn();
                     ImGui::Text( "%.1f", l.m_maxRange );
                     ImGui::TableNextColumn();
-                    if ( l.m_shadowMap < 0 )
+                    if ( l.m_shadowLayerCount == 0 )
                         ImGui::TextUnformatted( "-" );
-                    else if ( l.m_cascadeCount > 1 )
-                        ImGui::Text( "%d..%d", l.m_shadowMap, l.m_shadowMap + l.m_cascadeCount - 1 );
+                    else if ( l.m_shadowLayerCount > 1 )
+                        ImGui::Text( "%d..%u", l.m_shadowLayer, l.m_shadowLayer + l.m_shadowLayerCount - 1 );
                     else
-                        ImGui::Text( "%d", l.m_shadowMap );
+                        ImGui::Text( "%d", l.m_shadowLayer );
                 }
                 ImGui::EndTable();
             }

@@ -5,7 +5,6 @@
 #include "Tomos/gpu/vulkan/TVkGpu.hh"
 #include "Tomos/systems/animation/TAnimatorComponent.hh"
 #include "Tomos/systems/audio/TAudioComponent.hh"
-#include "Tomos/systems/blob/TBlobShadowComponent.hh"
 #include "Tomos/systems/camera/TCameraComponent.hh"
 #include "Tomos/systems/light/TLightComponent.hh"
 #include "Tomos/systems/mesh/TMeshComponent.hh"
@@ -195,7 +194,6 @@ namespace Tomos
 
         registerType( Reflect::makePodComponent<TSpriteRigComponent>() );
 
-        registerType( Reflect::makePodComponent<TBlobShadowComponent>() );
 
         registerType( Reflect::makePodComponent<TParticleEmitterComponent>( &rebindAnimTexture<TParticleEmitterComponent> ) );
 

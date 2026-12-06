@@ -6,7 +6,6 @@
 #include "Tomos/core/scene/TSceneResourceBag.hh"
 #include "Tomos/gpu/TBillboardMode.hh"
 #include "Tomos/gpu/TSpriteAlphaMode.hh"
-#include "Tomos/gpu/TSpriteShadowMode.hh"
 #include "Tomos/systems/TComponent.hh"
 #include "Tomos/systems/asset/TAssetHandles.hh"
 #include "Tomos/util/reflect/TReflectAttr.hh"
@@ -44,15 +43,11 @@ namespace Tomos
         glm::vec2      m_pivot   = { 0.5f, 0.5f };
         TBillboardMode m_mode    = TBillboardMode::Spherical;
         bool           m_visible = true;
-        bool m_static = false;
-
-        TSpriteShadowMode m_shadowMode = TSpriteShadowMode::None;
-        TOMOS_ANN( Reflect::UiRange{ 0.0f, 5.0f } ) float m_sunShadowMinLength = 0.0f;
 
         TSpriteAlphaMode m_alphaMode   = TSpriteAlphaMode::Cutout;
         float            m_alphaCutoff = 0.5f;
 
-        TOMOS_ANN( Reflect::UiRange{ 0.0f, 1.0f } ) float m_emissive = 0.0f;
+        bool m_lit = false;
 
         TOMOS_ANN( Reflect::Skip{} ) const TVkImage* m_texture = nullptr;
 

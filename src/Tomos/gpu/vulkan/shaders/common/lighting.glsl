@@ -22,9 +22,7 @@ layout( set = 0, binding = 4 ) readonly buffer LightIndices
 
 layout( set = 0, binding = 5 ) uniform sampler2DArrayShadow tShadow;
 
-#include "common/point_shadow.glsl"
 #include "common/shadow.glsl"
-#include "common/blob_shadow.glsl"
 
 const float PI             = 3.14159265359;
 const float k_dielectricF0 = 0.04;
@@ -70,9 +68,9 @@ vec3 heatColor( float p_t )
 bool lightIncidence( Light p_light, vec3 p_worldPos, out vec3 p_l, out float p_atten )
 {
     p_atten = 1.0;
-    if ( p_light.type == 1u )
+    if ( p_light.type == k_lightDirectional )
     {
-        p_l = normalize( -p_light.direction );
+        p_l = -p_light.direction;
         return true;
     }
 
@@ -80,22 +78,11 @@ bool lightIncidence( Light p_light, vec3 p_worldPos, out vec3 p_l, out float p_a
     const float dist    = length( toLight );
     p_l                 = toLight / max( dist, 1e-4 );
 
-    const float range = max( p_light.maxRange, 1e-3 );
-    p_atten           = clamp( 1.0 - dist / range, 0.0, 1.0 );
+    p_atten = clamp( 1.0 - dist / max( p_light.maxRange, 1e-3 ), 0.0, 1.0 );
     p_atten *= p_atten;
 
-    if ( p_light.type == 2u )
-    {
-        const float cosTheta = dot( -p_l, normalize( p_light.direction ) );
-        p_atten *= smoothstep( p_light.outerCone, p_light.innerCone, cosTheta );
-    }
+    if ( p_light.type == k_lightSpot ) p_atten *= smoothstep( p_light.outerCone, p_light.innerCone, dot( -p_l, p_light.direction ) );
     return p_atten > 0.0;
-}
-
-float lightVisibility( Light p_light, vec3 p_worldPos, vec3 p_n, vec3 p_l, float p_viewZ )
-{
-    const float shadow = shadowFactor( p_light, p_worldPos, p_n, p_l, p_viewZ );
-    return p_light.type == 1u ? min( shadow, blobVisibility( p_worldPos ) ) : shadow;
 }
 
 vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal, float p_rough, vec3 p_worldPos, float p_viewZ )
@@ -121,7 +108,7 @@ vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal
     const vec3 specular = ( d * g * f ) / max( 4.0 * ndotv * ndotl, 1e-4 );
     const vec3 diffuse  = ( 1.0 - f ) * ( 1.0 - p_metal ) * p_albedo / PI;
 
-    const float shadow = lightVisibility( p_light, p_worldPos, p_n, l, p_viewZ );
+    const float shadow = shadowFactor( p_light, p_worldPos, p_n, l, p_viewZ );
 
     return ( diffuse + specular ) * p_light.color * p_light.intensity * ndotl * atten * shadow;
 }
@@ -149,4 +136,19 @@ vec3 applyDebugView( vec3 p_color, LightCell p_cell, uvec3 p_coord )
     if ( debugMode == 3u )
         return mix( p_color, hashColor( p_coord.z ), k_debugBlend );
     return p_color;
+}
+
+vec3 shadeSurface( vec3 p_albedo, float p_metal, float p_rough, vec3 p_n, vec3 p_emission, vec3 p_worldPos, float p_viewZ )
+{
+    const vec3 v = normalize( scene.cameraPosNear.xyz - p_worldPos );
+    const vec3 n = dot( p_n, v ) < 0.0 ? -p_n : p_n;
+
+    uvec3           coord;
+    const LightCell cell  = clusterAt( gl_FragCoord.xy, p_viewZ, coord );
+    vec3            color = p_albedo * scene.ambient.rgb + p_emission;
+
+    for ( uint i = 0u; i < cell.count; ++i )
+        color += shadeLight( lights[ indices[ cell.offset + i ] ], n, v, p_albedo, p_metal, p_rough, p_worldPos, p_viewZ );
+
+    return applyDebugView( color, cell, coord );
 }

@@ -106,8 +106,8 @@ namespace Tomos
         // Can an off-screen caster still shade the shadow range? p_bounds may be invalid.
         bool meshWithinShadowReach( const TAABB& p_bounds, const TSceneNode& p_node, const glm::vec3& p_cameraPos, float p_cameraFar )
         {
-            if ( !p_bounds.valid() ) return withinShadowReach( p_cameraPos, glm::vec3( p_node.m_transform.getGlobalMatrix()[ 3 ] ), 0.0f, 0.0f, p_cameraFar );
-            return withinShadowReach( p_cameraPos, p_bounds.center(), 0.5f * glm::length( p_bounds.m_max - p_bounds.m_min ), 0.0f, p_cameraFar );
+            if ( !p_bounds.valid() ) return withinShadowReach( p_cameraPos, glm::vec3( p_node.m_transform.getGlobalMatrix()[ 3 ] ), 0.0f, p_cameraFar );
+            return withinShadowReach( p_cameraPos, p_bounds.center(), 0.5f * glm::length( p_bounds.m_max - p_bounds.m_min ), p_cameraFar );
         }
     }  // namespace
 

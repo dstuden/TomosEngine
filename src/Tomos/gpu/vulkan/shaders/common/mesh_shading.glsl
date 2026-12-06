@@ -29,16 +29,5 @@ layout( location = 0 ) out vec4 outColor;
 
 vec3 shadeSurface( vec3 p_albedo, float p_metal, float p_rough, vec3 p_n, vec3 p_emission )
 {
-    const vec3 v = normalize( scene.cameraPosNear.xyz - vWorldPos );
-
-    const vec3 n = dot( p_n, v ) < 0.0 ? -p_n : p_n;
-
-    uvec3           coord;
-    const LightCell cell  = clusterAt( gl_FragCoord.xy, vViewZ, coord );
-    vec3            color = p_albedo * scene.ambient.rgb + p_emission;
-
-    for ( uint i = 0u; i < cell.count; ++i )
-        color += shadeLight( lights[ indices[ cell.offset + i ] ], n, v, p_albedo, p_metal, p_rough, vWorldPos, vViewZ );
-
-    return applyDebugView( color, cell, coord );
+    return shadeSurface( p_albedo, p_metal, p_rough, p_n, p_emission, vWorldPos, vViewZ );
 }
