@@ -90,13 +90,9 @@ function(tomos_compile_shaders NAME)
 	foreach(_glsl IN LISTS ARG_SOURCES)
 		get_filename_component(_file_name "${_glsl}" NAME)
 		set(_spv "${_out_dir}/${_file_name}.spv")
-		set(_opt_flags "")
-		if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
-			list(APPEND _opt_flags -O)
-		endif()
 		add_custom_command(
 			OUTPUT "${_spv}"
-			COMMAND ${TOMOS_GLSLC} ${_opt_flags} ${_base_flags} -o "${_spv}" "${_glsl}"
+			COMMAND ${TOMOS_GLSLC} -O ${_base_flags} -o "${_spv}" "${_glsl}"
 			DEPENDS "${_glsl}" ${_common_headers}
 			COMMENT "Compiling ${_file_name} -> ${_file_name}.spv"
 			VERBATIM
