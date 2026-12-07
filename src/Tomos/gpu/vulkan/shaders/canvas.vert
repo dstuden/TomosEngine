@@ -2,6 +2,8 @@
 
 // Screen-space UI quads. Pixel coords, top-left origin, Y down.
 
+#include "common/color.glsl"
+
 layout( push_constant ) uniform Push
 {
     vec2 screenSize;
@@ -22,6 +24,6 @@ void main()
                            inPos.y / pc.screenSize.y * 2.0 - 1.0 );
     gl_Position = vec4( ndc, 0.0, 1.0 );
     vUV         = inUV;
-    vColor      = inColor;
+    vColor      = vec4( srgbToLinear( inColor.rgb ), inColor.a );
     vTex        = inTex;
 }

@@ -8,7 +8,7 @@
 
 namespace Tomos
 {
-    // Arena-backed STL allocator; deallocate is a no-op.
+    // Arena-backed STL allocator; deallocate only poisons the block under ASan.
     template<typename T>
     class TArenaAllocator
     {
@@ -30,7 +30,10 @@ namespace Tomos
             return static_cast<T*>( m_arena->alloc( p_n * sizeof( T ), alignof( T ) ) );
         }
 
-        void deallocate( T*, size_t ) noexcept {}
+        void deallocate( T* p_ptr, size_t p_n ) noexcept
+        {
+            if ( m_arena != nullptr ) m_arena->release( p_ptr, p_n * sizeof( T ) );
+        }
 
         [[nodiscard]] TArena* arena() const noexcept { return m_arena; }
 

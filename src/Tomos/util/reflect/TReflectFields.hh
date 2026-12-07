@@ -82,7 +82,9 @@ namespace Tomos::Reflect
         template<typename T>
         nlohmann::json toJson( const T& p_v, const TFieldResolveCtx* p_ctx )
         {
-            if constexpr ( std::is_same_v<T, TNodeHandle> )
+            if constexpr ( std::is_same_v<T, nlohmann::json> )
+                return p_v;
+            else if constexpr ( std::is_same_v<T, TNodeHandle> )
             {
                 if ( !p_v || p_ctx == nullptr || p_ctx->m_store == nullptr ) return 0;
                 const TSceneNode* node = p_ctx->m_store->getNode( p_v );
@@ -152,7 +154,9 @@ namespace Tomos::Reflect
         template<typename T>
         void fromJson( T& p_out, const nlohmann::json& p_j, const T& p_fallback, const TFieldResolveCtx* p_ctx )
         {
-            if constexpr ( std::is_same_v<T, TNodeHandle> )
+            if constexpr ( std::is_same_v<T, nlohmann::json> )
+                p_out = p_j;
+            else if constexpr ( std::is_same_v<T, TNodeHandle> )
             {
                 p_out             = {};
                 const uint64_t id = p_j.is_number_unsigned() || p_j.is_number_integer() ? p_j.get<uint64_t>() : 0;

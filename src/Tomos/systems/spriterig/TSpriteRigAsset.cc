@@ -65,6 +65,9 @@ namespace Tomos
             rig->m_parts.push_back( poses );
         }
 
+        rig->m_sideOnly = std::ranges::none_of( rig->m_parts, []( const std::array<TRigPartPose, 3>& p_poses )
+                                                { return p_poses[ 0 ].m_size != glm::vec2( 0.0f ) || p_poses[ 2 ].m_size != glm::vec2( 0.0f ); } );
+
         float maxOffset = 0.0f;
         for ( const auto& [ name, cd ] : desc.m_clips )
         {
@@ -126,4 +129,4 @@ namespace Tomos
         const float    u    = span > 1e-6f ? ( t - a.m_t ) / span : 0.0f;
         return { t, glm::mix( a.m_offset, b.m_offset, u ), glm::mix( a.m_rotation, b.m_rotation, u ), glm::mix( a.m_scale, b.m_scale, u ) };
     }
-}
+}  // namespace Tomos

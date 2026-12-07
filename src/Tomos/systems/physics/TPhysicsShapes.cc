@@ -337,32 +337,34 @@ namespace Tomos::PhysicsShapes
     bool cylinderVsCylinder( const glm::vec3& p_cA, const glm::quat& p_rotA, float p_rA, float p_hA, const glm::vec3& p_cB, const glm::quat& p_rotB, float p_rB,
                              float p_hB, glm::vec3& p_normal, float& p_penetration )
     {
+        const glm::vec3 axisA = shaftAxis( p_rotA );
+        const float     rSum  = p_rA + p_rB;
+
+        if ( std::abs( glm::dot( axisA, shaftAxis( p_rotB ) ) ) > 0.9f )
+        {
+            const glm::vec3 d         = p_cA - p_cB;
+            const float     sep       = glm::dot( d, axisA );
+            const glm::vec3 radial    = d - axisA * sep;
+            const float     radialLen = glm::length( radial );
+            const float     axialPen  = ( p_hA + p_hB ) - std::abs( sep );
+            const float     radialPen = rSum - radialLen;
+            if ( axialPen <= 0.0f || radialPen <= 0.0f ) return false;
+            if ( radialPen < axialPen && radialLen > g_kEpsilon )
+            {
+                p_normal      = radial / radialLen;
+                p_penetration = radialPen;
+                return true;
+            }
+            p_normal      = sep >= 0.0f ? axisA : -axisA;
+            p_penetration = axialPen;
+            return true;
+        }
+
         glm::vec3 a0, a1, b0, b1;
         shaftEndpoints( p_cA, p_rotA, p_hA, a0, a1 );
         shaftEndpoints( p_cB, p_rotB, p_hB, b0, b1 );
         glm::vec3 pa, pb;
         closestPointsOnSegments( a0, a1, b0, b1, pa, pb );
-
-        const float     rSum    = p_rA + p_rB;
-        const glm::vec3 axisA   = shaftAxis( p_rotA );
-        const glm::vec3 axisB   = shaftAxis( p_rotB );
-        const float     eps2    = g_kEpsilon * g_kEpsilon;
-        auto            len2    = []( const glm::vec3& p_v ) { return glm::dot( p_v, p_v ); };
-        const bool      paAtEnd = len2( pa - a0 ) < eps2 || len2( pa - a1 ) < eps2;
-        const bool      pbAtEnd = len2( pb - b0 ) < eps2 || len2( pb - b1 ) < eps2;
-
-        if ( paAtEnd && pbAtEnd && std::abs( glm::dot( axisA, axisB ) ) > 0.9f )
-        {
-            const float sep = glm::dot( p_cA - p_cB, axisA );
-            const float pen = ( p_hA + p_hB ) - std::abs( sep );
-            if ( pen <= 0.0f ) return false;
-            const glm::vec3 radial = ( p_cA - p_cB ) - axisA * sep;
-            if ( len2( radial ) > rSum * rSum ) return false;
-            p_normal      = sep >= 0.0f ? axisA : -axisA;
-            p_penetration = pen;
-            return true;
-        }
-
         return sphereVsSphere( pa, p_rA, pb, p_rB, p_normal, p_penetration );
     }
 
@@ -374,25 +376,27 @@ namespace Tomos::PhysicsShapes
         glm::vec3 onSeg, onBox;
         closestPointsSegmentObb( a0, a1, p_boxCenter, p_boxRot, p_half, onSeg, onBox );
 
-        const glm::vec3 axis     = shaftAxis( p_cylRot );
-        const glm::vec3 delta    = onBox - onSeg;
-        const glm::vec3 radial   = delta - axis * glm::dot( delta, axis );
-        const float     radLenSq = glm::dot( radial, radial );
-        const float     eps2     = g_kEpsilon * g_kEpsilon;
-        const bool      atEnd    = glm::dot( onSeg - a0, onSeg - a0 ) < eps2 || glm::dot( onSeg - a1, onSeg - a1 ) < eps2;
-        const float     rLimit   = p_cylRadius + g_kEpsilon;
-
-        if ( atEnd && radLenSq <= rLimit * rLimit )
+        const glm::vec3 away = onSeg - onBox;
+        const float     dist = glm::length( away );
+        if ( dist > g_kEpsilon )
         {
-            const float endSign   = glm::dot( onSeg - p_cylCenter, axis ) >= 0.0f ? 1.0f : -1.0f;
-            const float planeDist = glm::dot( onBox - p_cylCenter, axis ) * endSign - p_cylHalfHeight;
-            if ( planeDist >= 0.0f ) return sphereVsObb( onSeg, p_cylRadius, p_boxCenter, p_boxRot, p_half, p_normal, p_penetration );
-            p_normal      = -endSign * axis;
-            p_penetration = -planeDist;
+            p_normal      = away / dist;
+            p_penetration = supportCylinder( p_cylRot, p_cylRadius, p_cylHalfHeight, p_normal ) - glm::dot( p_cylCenter - onBox, p_normal );
             return p_penetration > 0.0f;
         }
 
-        return sphereVsObb( onSeg, p_cylRadius, p_boxCenter, p_boxRot, p_half, p_normal, p_penetration );
+        const glm::mat3 boxR      = glm::mat3_cast( glm::normalize( p_boxRot ) );
+        const glm::vec3 axes[ 4 ] = { boxR[ 0 ], boxR[ 1 ], boxR[ 2 ], shaftAxis( p_cylRot ) };
+        p_penetration             = std::numeric_limits<float>::infinity();
+        for ( const glm::vec3& axis : axes )
+        {
+            const float sep     = glm::dot( p_cylCenter - p_boxCenter, axis );
+            const float overlap = supportCylinder( p_cylRot, p_cylRadius, p_cylHalfHeight, axis ) + supportAlongNormal( boxR, p_half, axis ) - std::abs( sep );
+            if ( overlap >= p_penetration ) continue;
+            p_penetration = overlap;
+            p_normal      = sep >= 0.0f ? axis : -axis;
+        }
+        return p_penetration > 0.0f;
     }
 
     std::optional<TShapeRayHit> raySphere( const TRay& p_ray, const glm::vec3& p_center, float p_radius, float p_maxT )

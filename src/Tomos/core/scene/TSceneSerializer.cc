@@ -87,7 +87,7 @@ namespace Tomos
             }
         }
 
-        TSceneNode* loadNode( TScene& p_scene, const json& p_j, TComponentResolveCtx& p_ctx, std::unordered_map<uint64_t, TSceneNode*>& p_byId )
+        TSceneNode& loadNode( TScene& p_scene, const json& p_j, TComponentResolveCtx& p_ctx, std::unordered_map<uint64_t, TSceneNode*>& p_byId )
         {
             TSceneNode& node = p_scene.createNode( p_j.value( "name", std::string( "<unnamed>" ) ) );
             if ( p_j.contains( "id" ) ) node.setId( p_j[ "id" ].get<uint64_t>() );
@@ -118,10 +118,10 @@ namespace Tomos
             {
                 for ( const auto& childJ : p_j[ "children" ] )
                 {
-                    if ( TSceneNode* child = loadNode( p_scene, childJ, p_ctx, p_byId ) ) node.addChild( child );
+                    node.addChild( &loadNode( p_scene, childJ, p_ctx, p_byId ) );
                 }
             }
-            return &node;
+            return node;
         }
 
     }  // namespace
@@ -239,20 +239,14 @@ namespace Tomos
 
         if ( doc.contains( "children" ) && doc[ "children" ].is_array() )
         {
-            for ( const auto& childJ : doc[ "children" ] )
-            {
-                if ( TSceneNode* child = loadNode( p_scene, childJ, ctx, byId ) ) p_scene.addChild( child );
-            }
+            for ( const auto& childJ : doc[ "children" ] ) p_scene.addChild( &loadNode( p_scene, childJ, ctx, byId ) );
         }
         else if ( doc.contains( "root" ) && doc[ "root" ].is_object() )
         {
             const auto& rootJ = doc[ "root" ];
             if ( rootJ.contains( "children" ) && rootJ[ "children" ].is_array() )
             {
-                for ( const auto& childJ : rootJ[ "children" ] )
-                {
-                    if ( TSceneNode* child = loadNode( p_scene, childJ, ctx, byId ) ) p_scene.addChild( child );
-                }
+                for ( const auto& childJ : rootJ[ "children" ] ) p_scene.addChild( &loadNode( p_scene, childJ, ctx, byId ) );
             }
         }
 
@@ -260,5 +254,18 @@ namespace Tomos
         TComponentRegistry::wireSkinnedJoints( pendingSkinned, &p_scene.store() );
         TLOG_INFO() << "[TSceneSerializer] Loaded scene <- " << resolvedPath << " (" << byId.size() << " nodes)";
         return true;
+    }
+
+    TSceneNode& TSceneSerializer::instantiate( TScene& p_scene, TAssetSystem& p_assets, TVkGpu& p_gpu, const nlohmann::json& p_node )
+    {
+        std::unordered_map<uint64_t, TSceneNode*> byId;
+        std::vector<TPendingSkinnedJoints>        pendingSkinned;
+        std::vector<TPendingNodeHandle>           pendingHandles;
+        TComponentResolveCtx                      ctx{ p_assets, p_scene.resources(), &p_gpu, &byId, &p_scene.store(), &pendingSkinned, &pendingHandles };
+
+        TSceneNode& node = loadNode( p_scene, p_node, ctx, byId );
+        TComponentRegistry::wireNodeHandles( pendingHandles, byId );
+        TComponentRegistry::wireSkinnedJoints( pendingSkinned, &p_scene.store() );
+        return node;
     }
 }  // namespace Tomos

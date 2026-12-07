@@ -106,14 +106,20 @@ namespace Tomos
         pushQuad( p_tex, p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y, p_uvMin.x, p_uvMin.y, p_uvMax.x, p_uvMax.y, p_tint );
     }
 
-    void TCanvas::nineSlice( const TVkImage* p_tex, float p_x, float p_y, float p_w, float p_h, const TCanvasMargins& p_margins, const glm::vec4& p_tint )
+    void TCanvas::nineSlice( const TVkImage* p_tex, float p_x, float p_y, float p_w, float p_h, const TCanvasMargins& p_margins, const glm::vec4& p_tint,
+                             float p_borderScale )
     {
         if ( p_tex == nullptr || p_w <= 0.0f || p_h <= 0.0f ) return;
 
-        float ml = std::max( 0.0f, p_margins.m_left );
-        float mt = std::max( 0.0f, p_margins.m_top );
-        float mr = std::max( 0.0f, p_margins.m_right );
-        float mb = std::max( 0.0f, p_margins.m_bottom );
+        const float tl = std::max( 0.0f, p_margins.m_left );
+        const float tt = std::max( 0.0f, p_margins.m_top );
+        const float tr = std::max( 0.0f, p_margins.m_right );
+        const float tb = std::max( 0.0f, p_margins.m_bottom );
+
+        float ml = tl * p_borderScale;
+        float mt = tt * p_borderScale;
+        float mr = tr * p_borderScale;
+        float mb = tb * p_borderScale;
 
         if ( ml + mr > p_w )
         {
@@ -133,12 +139,12 @@ namespace Tomos
         if ( texW <= 0.0f || texH <= 0.0f ) return;
 
         const float u0 = 0.0f;
-        const float u1 = ml / texW;
-        const float u2 = 1.0f - mr / texW;
+        const float u1 = tl / texW;
+        const float u2 = 1.0f - tr / texW;
         const float u3 = 1.0f;
         const float v0 = 0.0f;
-        const float v1 = mt / texH;
-        const float v2 = 1.0f - mb / texH;
+        const float v1 = tt / texH;
+        const float v2 = 1.0f - tb / texH;
         const float v3 = 1.0f;
 
         const float x0 = p_x;

@@ -67,12 +67,18 @@ frame memory is a use-after-rewind bug.
 
 1. `TApplication::run` calls `m_frameAllocator.beginFrame()` at the start of each
   tick and `endFrame()` after present / window update — the **single rewind point**.
-2. Pointers from `TFrameAllocator::arena()` are valid only until that rewind.
+2. Pointers from `TFrameAllocator::arena()` are valid only until that rewind. Under
+  ASan (`-fsanitize=address`) the arena poisons rewound memory and blocks a
+  `TArenaVector` grows out of, so a stale read is reported with both stacks. Debug
+  builds without ASan fill rewound bytes with `0xDD`.
 3. Prefer `TArenaVector<T>` / `TArenaAllocator` for per-tick STL scratch, or sticky
   member containers that `clear()` and retain capacity (physics hash maps).
-4. In `TOMOS_DEBUG`, `TOMOS_HEAP_PROBE("label")` records mallinfo deltas into frame
-  stats. `[FrameMem]` logs only when heap probes grow by more than 64 KiB in a
-  frame; routine arena use is in the Performance panel.
+4. In `TOMOS_DEBUG`, `TOMOS_HEAP_PROBE("label")` counts the `operator new` calls and
+  bytes made by the current thread inside the scope (Debug replaces global
+  `operator new`/`delete` with thread-local counting versions, except under ASan).
+  Other threads (driver, asset loads) never leak into a probe. `[FrameMem]` logs when
+  probed scopes allocate more than 64 KiB in a frame; routine arena use is in the
+  Performance panel.
 5. Code that only runs inside the tick (ECS `populate`, physics, render recording)
   uses `TFrameAllocator::get()` and may assert without an application. Scene-graph
   queries (`findById`, `findByName`, `computeTransforms`) use `current()` with a heap
@@ -892,16 +898,17 @@ collides with an engine shader (flat `shaders/<name>.spv`).
 | `forward.vert`                                                                  | Vertex   | World pos / normal / UV / view depth                   |
 | `skinned.vert`                                                                  | Vertex   | 4-influence GPU skinning → world pos/normal            |
 | `forward.frag`                                                                  | Fragment | Cluster lookup + GGX + PCF shadows                     |
-| `common/lighting.glsl` / `common/mesh_vert.glsl` / `common/mesh_shading.glsl` | Includes | Clustered GGX + shadows (`shadeSurface`, also used by lit sprites), mesh vertex transform, material bindings |
+| `common/lighting.glsl` / `common/mesh_vert.glsl` / `common/mesh_shading.glsl` | Includes | Clustered GGX + shadows (`shadeSurface`; lit sprites use `shadeReceived`), mesh vertex transform, material bindings |
+| `common/color.glsl`                                                             | Include  | `srgbToLinear` / `linearToSrgb` (canvas colors, tonemap grade) |
 | `sprite.vert`                                                                   | Vertex   | Vertex-pulled billboard quads from the sprite SSBO     |
-| `sprite.frag`                                                                   | Fragment | Texture × tint, `shadeSurface` when lit; cutout / blend |
+| `sprite.frag`                                                                   | Fragment | Texture × tint, `shadeReceived` when lit; cutout / blend |
 | `particle_sim.comp`                                                             | Compute  | Update / emit / free-list GPU particle pool            |
 | `particle.vert`                                                                 | Vertex   | Vertex-pulled spherical billboards from particle pool  |
 | `particle.frag`                                                                 | Fragment | Soft disc × tint, additive blend                       |
 | `fullscreen.vert`                                                               | Vertex   | Full-screen triangle for all post passes               |
 | `fog.frag`                                                                      | Fragment | Exponential distance fog                               |
 | `bloom_extract.frag` / `bloom_downsample.frag` / `bloom_upsample.frag` / `bloom_composite.frag` | Fragment | Threshold → Dual Kawase → add |
-| `tonemap.frag`                                                                  | Fragment | Reinhard HDR → swapchain                               |
+| `tonemap.frag`                                                                  | Fragment | Neutral curve + grade → swapchain                      |
 
 
 
@@ -1116,17 +1123,19 @@ Ambient comes only from lights of type `TLightType::Ambient`: `TLightSystem` sum
 light list, clusters or shadows). No ambient light → no fill.
 
 **Lit sprites.** Sprites are unlit by default (texture × tint). With `TSpriteComponent::m_lit`
-(or `TSpriteRigComponent::m_lit`) they go through `shadeSurface` like meshes (ambient, clustered
-lights and shadow maps) as a rough dielectric whose normal faces the camera. Sprites never cast
-shadows.
+(or `TSpriteRigComponent::m_lit`) they go through `shadeReceived`: texture × (ambient + each
+clustered light × attenuation × shadow), with no angle term so the painted shading is kept.
+Directional lights are weighted by their elevation, as the ground under the sprite receives them;
+point and spot lights count fully. Sprites never cast shadows.
 
 **Shader includes.** `common/lighting.glsl` holds the scene UBO, light buffers, shadows, BRDF,
-`lightIncidence`, `shadeLight`, `shadeSurface`, `clusterAt` and `applyDebugView`;
+`lightIncidence`, `shadeLight`, `shadeSurface`, `shadeReceived`, `clusterAt` and `applyDebugView`;
 `common/mesh_shading.glsl` adds the material bindings and a `shadeSurface` overload that reads the
 mesh varyings.
 
-**Tonemap / grade / vignette.** `TPostTonemap` (always last) applies exposure → ACES-fitted
-curve → lift/gamma/gain, contrast, saturation and tint (display space) → vignette. Fields are
+**Tonemap / grade / vignette.** `TPostTonemap` (always last) applies exposure → neutral curve
+(identity up to 0.8, soft shoulder above) → lift/gamma/gain, contrast, saturation and tint (sRGB
+space) → vignette. Fields are
 public and editable in the renderer debug panel; defaults are neutral (vignette off).
 
 ### Debug views (cluster visualization)
@@ -1176,7 +1185,7 @@ Effects live under `gpu/vulkan/post/`:
 | -------------- | ------- | ------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | `TPostFog`     | off     | `m_density`, `m_color`                                                                | Distance fog                                      |
 | `TPostBloom`   | on      | `m_threshold`, `m_strength`, `m_iterations`                                           | Threshold → Dual Kawase pyramid → add             |
-| `TPostTonemap` | always  | —                                                                                     | Reinhard HDR → swapchain (cannot disable)         |
+| `TPostTonemap` | always  | —                                                                                     | Neutral curve + grade → swapchain (cannot disable) |
 
 
 Toggle / tune from the Renderer panel, or in code:
@@ -1588,7 +1597,7 @@ the panel or unchecking Capture turns measurement off again. FPS header uses
 `realDt` with EMA smoothing; **Freeze** holds the last snapshot. GPU pass times
 are from the prior completed submission (query readback after the in-flight
 fence). Frame-arena stats replace the old periodic `[FrameMem]` console spam
-(console still logs heap probes over 64 KiB).
+(console still logs heap probes over 64 KiB, counted per thread).
 
 **Present / render extent:** `TVkGpu::renderExtent()` drives HDR/depth/post and
 camera aspect. Swapchain extent stays at the window size. Without the editor

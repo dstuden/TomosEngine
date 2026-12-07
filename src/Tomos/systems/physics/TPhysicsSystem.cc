@@ -264,6 +264,12 @@ namespace Tomos
 
         // Keep invMass in sync if mass was written without setMass().
         body.setMass( body.m_mass );
+        if ( body.m_lockRotation )
+        {
+            body.m_invInertia      = glm::vec3( 0.0f );
+            body.m_angularVelocity = glm::vec3( 0.0f );
+            return;
+        }
 
         const TWorldPose& pose         = p_pose;
         p_entry.m_scale                = pose.m_scale;

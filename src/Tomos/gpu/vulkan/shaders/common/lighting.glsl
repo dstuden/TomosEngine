@@ -105,8 +105,8 @@ vec3 shadeLight( Light p_light, vec3 p_n, vec3 p_v, vec3 p_albedo, float p_metal
     const float d = distributionGGX( ndoth, p_rough );
     const float g = geometrySmith( ndotv, ndotl, p_rough );
 
-    const vec3 specular = ( d * g * f ) / max( 4.0 * ndotv * ndotl, 1e-4 );
-    const vec3 diffuse  = ( 1.0 - f ) * ( 1.0 - p_metal ) * p_albedo / PI;
+    const vec3 specular = PI * ( d * g * f ) / max( 4.0 * ndotv * ndotl, 1e-4 );
+    const vec3 diffuse  = ( 1.0 - f ) * ( 1.0 - p_metal ) * p_albedo;
 
     const float shadow = shadowFactor( p_light, p_worldPos, p_n, l, p_viewZ );
 
@@ -151,4 +151,25 @@ vec3 shadeSurface( vec3 p_albedo, float p_metal, float p_rough, vec3 p_n, vec3 p
         color += shadeLight( lights[ indices[ cell.offset + i ] ], n, v, p_albedo, p_metal, p_rough, p_worldPos, p_viewZ );
 
     return applyDebugView( color, cell, coord );
+}
+
+vec3 shadeReceived( vec3 p_albedo, vec3 p_n, vec3 p_worldPos, float p_viewZ )
+{
+    uvec3           coord;
+    const LightCell cell     = clusterAt( gl_FragCoord.xy, p_viewZ, coord );
+    vec3            received = scene.ambient.rgb;
+
+    for ( uint i = 0u; i < cell.count; ++i )
+    {
+        const Light light = lights[ indices[ cell.offset + i ] ];
+        vec3        l;
+        float       atten;
+        if ( !lightIncidence( light, p_worldPos, l, atten ) ) continue;
+
+        const float facing = light.type == k_lightDirectional ? max( l.y, 0.0 ) : 1.0;
+        if ( facing <= 0.0 ) continue;
+        received += light.color * light.intensity * atten * facing * shadowFactor( light, p_worldPos, p_n, l, p_viewZ );
+    }
+
+    return applyDebugView( p_albedo * received, cell, coord );
 }

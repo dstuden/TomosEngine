@@ -28,8 +28,9 @@ namespace Tomos
         TOMOS_ANN( Reflect::UiLabel{ "Angular damping" } ) TOMOS_ANN( Reflect::UiRange{ 0.0f, 1.0f } ) float m_angularDamping = 0.05f;
         TOMOS_ANN( Reflect::UiRange{ 0.0f, 1.0f } ) float m_restitution                                                       = 0.0f;
 
-        TOMOS_ANN( Reflect::UiLabel{ "Use gravity" } ) bool m_useGravity = true;
-        bool m_kinematic                                                 = false;
+        TOMOS_ANN( Reflect::UiLabel{ "Use gravity" } ) bool m_useGravity     = true;
+        bool m_kinematic                                                     = false;
+        TOMOS_ANN( Reflect::UiLabel{ "Lock rotation" } ) bool m_lockRotation = false;
 
         void setMass( float p_mass )
         {

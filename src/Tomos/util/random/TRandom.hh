@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <random>
+#include <ranges>
 
 namespace Tomos
 {
@@ -36,6 +37,12 @@ namespace Tomos
                 const uint64_t j = nextUInt64( 0, i - 1 );
                 std::iter_swap( p_first + i - 1, p_first + j );
             }
+        }
+
+        template<std::ranges::random_access_range R>
+        decltype( auto ) pick( R&& p_range )
+        {
+            return std::ranges::begin( p_range )[ static_cast<std::ranges::range_difference_t<R>>( nextUInt64( 0, std::ranges::size( p_range ) - 1 ) ) ];
         }
 
         static TRandom& global();

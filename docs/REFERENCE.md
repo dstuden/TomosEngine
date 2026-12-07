@@ -217,7 +217,7 @@ API:
 `TTransform` (`util/transform/TTransform.hh`) stores local translation, rotation and scale. Its setters (`setTranslation`, `setRotation`, `setScale`, `setLocalTRS`, `translate`) mark it dirty.
 
 - **Cached globals:** `getGlobalMatrix()` / `getGlobalInvMatrix()` hold the values from the last `TScene::computeTransforms()`, which only recomputes dirty subtrees.
-- **Live value:** `TSceneNode::worldMatrix()` multiplies local matrices up the parent chain and is always current. Use it for anything that runs before `computeTransforms` in a frame (physics, scripts in `update`) or after a late edit.
+- **Live value:** `TSceneNode::worldMatrix()` multiplies local matrices up the parent chain and is always current (`worldPosition()` is its translation). Use it for anything that runs before `computeTransforms` in a frame (physics, scripts in `update`) or after a late edit.
 - **Change detection:** `globalVersion()` increments whenever the global matrix is recomputed, parent changes included. Caches use it to detect moves; physics statics do. `addChild` marks the child dirty, so reparenting bumps it too.
 - **Decomposition:** `decomposeTRS(mat4)` (`util/math/TDecompose.hh`) returns translation, scale-free rotation and per-axis scale.
 
@@ -231,6 +231,9 @@ API:
   2. Queues loads for missing glTF assets; this is non-blocking, and mesh/clip refs rebind when the assets arrive.
   3. Rebuilds nodes and components.
   4. Wires `TNodeHandle` fields by node id.
+- **`instantiate(scene, assets, gpu, nodeJson)`** builds one node subtree from the same node JSON (`name`, `transform`, `components`, `script`, `children`) and returns its root, unparented. Use it for data-driven prefabs.
+
+Reflected fields of type `nlohmann::json` are passed through as-is, so a def struct can carry raw node JSON for `instantiate`.
 
 ## 6. Systems
 
@@ -509,7 +512,7 @@ Factor setters (`setBaseColorFactor`, ...) update the material's uniform buffer.
 | `m_flipbook` | Sheet animation: `m_columns` × `m_rows` frames over the UV range, `m_frameCount` of them (0 = off) at `m_fps`, looping or holding the last; `m_phase` offsets the clock. Computed from the frame clock, so it stops while paused. |
 | `m_pivot` | Point of the quad placed on the node position, in billboard space: `(0.5, 0.5)` centre (default), `(0.5, 0)` bottom centre for things standing on the ground. Rotation turns about it. |
 | `m_alphaMode` | `Cutout` (depth-written, drawn with opaques, alpha-to-coverage under MSAA) or `Blend` (sorted, no depth write). |
-| `m_lit` | Off (default): texture × tint. On: shaded like a rough mesh facing the camera (ambient, clustered lights, shadow maps). |
+| `m_lit` | Off (default): texture × tint. On: texture × the light it receives (ambient, clustered lights, shadow maps) with no angle term, so painted shading is kept; directional lights count as much as they light the ground (their elevation), point and spot lights fully. |
 
 Sprites never cast shadows.
 
@@ -517,7 +520,7 @@ Sprites never cast shadows.
 
 `TSpriteRigComponent` plays a JSON rig (`TSpriteRigAsset`):
 
-- **Parts:** body-part images per facing (`Down`, `Side`, `Up`; `Side` is mirrored for the other direction), animated by clips of per-part keys.
+- **Parts:** body-part images per facing (`Down`, `Side`, `Up`; `Side` is mirrored for the other direction), animated by clips of per-part keys. A rig with no `down` or `up` poses at all is side-only: it is always drawn in profile, mirrored toward its heading.
 - **Facing:** `m_heading` is the world XZ direction the character faces; each frame the drawn facing is picked from it and the camera, so it stays right while the camera turns. With `m_faceMovement` (default) the system turns `m_heading` toward the node's movement.
 - **Look:** `m_mode` (billboard mode, default `Cylindrical`) and `m_lit` work as on sprites; parts never cast shadows.
 - **Poses:** each facing gives `image`, `pivot`, `offset`, `layer`, and optionally `size` (world units; required for a part with no image) and `rot` (radians, added to the clip's rotation). A part with no image is an empty slot until it is skinned.
@@ -532,6 +535,8 @@ Sprites never cast shadows.
 - writes up to 128 lights;
 - assigns shadow-map layers from the 16 available, in node-id order;
 - logs once when the light cap or the shadow layers run out.
+
+Units: a white light of intensity 1 shining straight onto a surface returns its full albedo (diffuse has no 1/π; specular is scaled by π to keep the ratio).
 
 Shadow maps (`util/math/TDirShadow.hh`, `TPointShadow.hh`, `shaders/common/shadow.glsl`):
 
@@ -551,7 +556,7 @@ Each effect derives from `TPostEffect` (`onResize`, `releaseTargets`, `record`, 
 
 `renderer->addRenderHook( TRenderStage, unique_ptr<T> )` (`gpu/vulkan/renderer/TRenderHook.hh`, `T` derived from `TRenderHook`) records custom draws inside the forward pass, `AfterOpaque` (after opaque meshes and cutout sprites) or `AfterTransparent` (before the pass ends), and returns the hook as `T&`. `onTargetsChanged(TRenderTargetInfo, pipelinesChanged)` runs on add and whenever the targets change (formats `g_kHdrFormat` / `g_kDepthFormat`, sample count, extent, forward layout, scene set layout); `pipelinesChanged` is false when only the extent changed, so a hook rebuilds pipelines only on true. `record(cmd, TRenderHookCtx)` gets the frame index, frame state, scene set and extent. The renderer owns hooks until `removeRenderHook(hook)` (outside an open frame; waits for the device, then calls `destroy()`) or its own end, which calls `destroy()` too.
 
-`TPostTonemap` applies exposure, an ACES-fitted curve, then lift/gamma/gain, contrast, saturation and tint, then a vignette.
+`TPostTonemap` applies exposure, a neutral curve (identity up to 0.8, then a soft shoulder toward 1, so albedo under full light keeps its painted value), then in sRGB space lift/gamma/gain, contrast, saturation and tint, then a vignette.
 
 - **Default grade:** its base `TColorGrade` fields.
 - **Scene override:** when the scene has an enabled `TColorGradeComponent`, that component's grade is used instead (exposure through vignette strength). The component is saved with the scene; write to it from gameplay code to animate the grade.
@@ -571,7 +576,7 @@ Backends:
   - `ioBlocksGameInput()` tells game input whether ImGui is consuming the mouse or keyboard; pass it as a `BlockFn`.
   - `registerTexture()` exposes Vulkan images to ImGui.
 - **`TCanvasBackend`:** an immediate-mode canvas (`ui/canvas/TCanvas.hh`) in screen pixels with a top-left origin.
-  - Drawing calls: `rect`, `image`, `imageRotated`, `nineSlice` and `text`.
+  - Drawing calls: `rect`, `image`, `imageRotated`, `nineSlice` and `text`. Colors are sRGB, like textures. `nineSlice` margins are texture pixels, drawn `borderScale` times as wide (default 1), so frames keep their look at any UI scale.
   - `TFont::load(gpu, path, pixelHeight, ranges = g_kLatinDefault)` bakes the given code point ranges from a TTF (default: printable Basic Latin, Latin-1 and Latin Extended-A, so č, š, ž) into a 512 atlas that doubles up to 2048 as needed. Text is UTF-8; code points the font lacks advance like a space, and the load log reports how many were missing.
   - Textures come from the bindless table, so a frame is a single draw call.
   - Images must be released through `TVkGpu::retire`.
@@ -616,6 +621,7 @@ Bodies:
 - **Dynamic** bodies (`TRigidBodyComponent`, mass > 0, not `m_kinematic`) own their simulated pose.
   - Move them with forces (`addForce`, `addTorque`, `addForceAtPoint`) or with `teleportTo(pos[, rot])`.
   - `stop()` zeros their velocities.
+  - `m_lockRotation` gives infinite inertia, so contacts never turn the body (upright characters).
   - Editing the node transform directly is detected and treated as a teleport.
 - **Kinematic** bodies follow their node.
 - **Colliders with no rigid body** are static.
@@ -717,12 +723,12 @@ class TMyEvent : public TEventOf<TMyEvent> { public: [[nodiscard]] int getCatego
 | Logging (`util/logger/TLogger.hh`) | `TLOG_INFO()`, `TLOG_WARN()`, `TLOG_ERROR()` stream a line; `TLOG_DEBUG()` compiles out when `TOMOS_DEBUG` is 0; `TLOG_WARN_ONCE()` warns once per call site. |
 | CLI (`util/cli/TCliArgs.hh`) | `addFlag`, `addOption` (string / int / unsigned), `parse(argc, argv)` (`--opt value`, `--opt=value`, bundled short flags), `helpRequested()`, `helpText()`. |
 | Time (`util/time/TTime.hh`) | `dt()` (0 while paused), `realDt()`, `elapsed()`, `fixedDt()` / `setFixedDt()`, `setPaused()`. |
-| Random (`util/random/TRandom.hh`) | Seeded value-type RNG: `nextInt`/`nextUInt` (inclusive), `nextFloat` ([min, max)), `nextBool(p)`, `shuffle`. `TRandom::global()` for unseeded use. Not thread-safe. |
+| Random (`util/random/TRandom.hh`) | Seeded value-type RNG: `nextInt`/`nextUInt` (inclusive), `nextFloat` ([min, max)), `nextBool(p)`, `shuffle`, `pick(range)` (a random element of a non-empty random-access range). `TRandom::global()` for unseeded use. Not thread-safe. |
 | Memory (`util/memory/`) | `TLevelStore` (per-scene node pool and component storage), `THandle` / `TNodeHandle`, `TArena`, and `TFrameAllocator` (`TFrameAllocator::get().arena()` with `TArenaAllocator<T>` for per-frame containers; invalid after the frame). |
 | Math (`util/math/`) | `TAABB` (`valid`, `invalid`, `expand`, `transformed`, `corners`), `extractFrustumPlanes`, `aabbIntersectsFrustum`, `sphereIntersectsFrustum`, `perspectiveVk` / `orthoVk` (Vulkan depth 0..1, Y flipped as a whole row, so off-centre volumes are right too), `decomposeTRS`, CSM and point-shadow helpers. `TRay`, `screenToWorldRay(viewProjInv, ndc)` and `worldToNdc(viewProj, p)` (Vulkan NDC), `rayAabb(ray, min, max)` (slab test: entry / exit distances); `TCameraSystem::screenRay(pixel, viewport)` / `worldToScreen` build on them. |
 | Strings (`util/hash/`, `util/text/`) | `TStringMap<V>`: `unordered_map<string, V>` with a transparent hash, so `find(string_view)` does not allocate. `decodeUtf8(text, pos)` reads one code point (U+FFFD for invalid bytes). |
-| Images (`util/image/TImageLoad.hh`) | `createSampledImageFromFile(gpu, path, filter, addr)`. |
-| Profiling (`util/profile/`, Debug only) | `TOMOS_PROFILE_SCOPE(name)`, GPU pass timestamps, frame analytics, and `TOMOS_HEAP_PROBE(label)` for heap growth inside a scope. |
+| Images (`util/image/TImageLoad.hh`) | `createSampledImageFromFile(gpu, path, filter, addr)`: sRGB (`RGBA8Srgb`), so shaders read linear color. |
+| Profiling (`util/profile/`, Debug only) | `TOMOS_PROFILE_SCOPE(name)`, GPU pass timestamps, frame analytics, and `TOMOS_HEAP_PROBE(label)` for the heap allocations (count and bytes) the calling thread makes inside a scope. |
 
 ## 18. Limits
 

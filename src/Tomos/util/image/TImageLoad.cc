@@ -73,7 +73,7 @@ namespace Tomos
         desc.m_width     = static_cast<uint32_t>( px.m_width );
         desc.m_height    = static_cast<uint32_t>( px.m_height );
         desc.m_mipLevels = ( p_filter == TTexFilter::Nearest ) ? 1u : TVkImage::calcMipLevels( desc.m_width, desc.m_height );
-        desc.m_format    = TImgFormat::RGBA8Unorm;
+        desc.m_format    = TImgFormat::RGBA8Srgb;
         desc.m_usage     = TImgUsage::CopySrc | TImgUsage::CopyDst | TImgUsage::Sampled;
         desc.m_sampled   = true;
         desc.m_filter    = p_filter;

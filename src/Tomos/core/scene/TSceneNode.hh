@@ -48,8 +48,8 @@ namespace Tomos
         // No-op if p_newParent is null, self, or a descendant.
         void reparent( TSceneNode* p_newParent );
 
-        [[nodiscard]] TSceneNode*                     getParent() const { return m_parent; }
-        [[nodiscard]] TSceneNode&                     root()
+        [[nodiscard]] TSceneNode* getParent() const { return m_parent; }
+        [[nodiscard]] TSceneNode& root()
         {
             TSceneNode* n = this;
             while ( n->m_parent != nullptr ) n = n->m_parent;
@@ -61,6 +61,7 @@ namespace Tomos
 
         // Prefer for physics/editor; getGlobalMatrix() only after computeTransforms.
         [[nodiscard]] glm::mat4 worldMatrix() const;
+        [[nodiscard]] glm::vec3 worldPosition() const { return glm::vec3( worldMatrix()[ 3 ] ); }
 
         TSceneNode*       findById( uint64_t p_id );
         const TSceneNode* findById( uint64_t p_id ) const;

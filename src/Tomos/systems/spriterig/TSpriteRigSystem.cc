@@ -29,26 +29,23 @@ namespace Tomos
             bool       m_mirror = false;
         };
 
-        TDrawnFacing drawnFacing( glm::vec2 p_heading, const glm::mat4& p_viewInv )
+        TDrawnFacing drawnFacing( glm::vec2 p_heading, const glm::mat4& p_viewInv, bool p_sideOnly )
         {
             const glm::vec2 right( p_viewInv[ 0 ].x, p_viewInv[ 0 ].z );
             const glm::vec2 forward( -p_viewInv[ 2 ].x, -p_viewInv[ 2 ].z );
             const float     r = glm::dot( p_heading, right );
             const float     f = glm::dot( p_heading, forward );
-            if ( std::abs( f ) > std::abs( r ) ) return { f > 0.0f ? TRigFacing::Up : TRigFacing::Down, false };
+            if ( !p_sideOnly && std::abs( f ) > std::abs( r ) ) return { f > 0.0f ? TRigFacing::Up : TRigFacing::Down, false };
             return { TRigFacing::Side, r < 0.0f };
         }
-    }
+    }  // namespace
 
     void TSpriteRigSystem::componentCreated( TSceneNode& p_node, TComponent& p_component )
     {
         m_rigs[ &dynamic_cast<TSpriteRigComponent&>( p_component ) ] = { &p_node };
     }
 
-    void TSpriteRigSystem::componentDestroyed( TSceneNode& , TComponent& p_component )
-    {
-        m_rigs.erase( &dynamic_cast<TSpriteRigComponent&>( p_component ) );
-    }
+    void TSpriteRigSystem::componentDestroyed( TSceneNode&, TComponent& p_component ) { m_rigs.erase( &dynamic_cast<TSpriteRigComponent&>( p_component ) ); }
 
     void TSpriteRigSystem::syncBagGeneration() const
     {
@@ -161,7 +158,7 @@ namespace Tomos
             if ( !aabbIntersectsFrustum( { centre - glm::vec3( asset->m_radius ), centre + glm::vec3( asset->m_radius ) }, camPlanes ) ) continue;
 
             const TRigClip*    clip   = asset->clip( rc->m_clip );
-            const TDrawnFacing facing = drawnFacing( rc->m_heading, p_state.m_viewInv );
+            const TDrawnFacing facing = drawnFacing( rc->m_heading, p_state.m_viewInv, asset->m_sideOnly );
             const float        flip   = facing.m_mirror ? -1.0f : 1.0f;
 
             for ( size_t part = 0; part < asset->m_parts.size(); ++part )
@@ -191,6 +188,7 @@ namespace Tomos
                                         .m_partOffset   = glm::vec2( centreOff.x * flip, centreOff.y ),
                                         .m_uvMin        = uvMin,
                                         .m_uvMax        = uvMax,
+                                        .m_color        = rc->m_tint,
                                         .m_flags        = spriteFlags( rc->m_mode, rc->m_lit ),
                                         .m_alphaCutoff  = g_kPartCutoff,
                                         .m_textureIndex = renderer != nullptr ? renderer->textureSlot( image ) : 0u,

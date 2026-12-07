@@ -64,7 +64,7 @@ namespace Tomos
         desc.m_width     = width;
         desc.m_height    = height;
         desc.m_mipLevels = 1;
-        desc.m_format    = TImgFormat::RGBA8Unorm;
+        desc.m_format    = TImgFormat::RGBA8Srgb;
         desc.m_usage     = TImgUsage::CopySrc | TImgUsage::CopyDst | TImgUsage::Sampled;
         desc.m_sampled   = true;
         desc.m_addr      = TTexAddr::Clamp;

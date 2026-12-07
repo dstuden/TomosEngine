@@ -96,8 +96,9 @@ namespace Tomos
 
         float m_groundOffset = 0.0f;
         float m_radius       = 1.0f;
+        bool  m_sideOnly     = false;
 
         std::filesystem::path           m_path;
         std::filesystem::file_time_type m_writeTime{};
     };
-}
+}  // namespace Tomos

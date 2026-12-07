@@ -49,7 +49,7 @@ namespace Tomos
                            const glm::vec2& p_uvMin = glm::vec2( 0.0f ), const glm::vec2& p_uvMax = glm::vec2( 1.0f ) );
 
         void nineSlice( const TVkImage* p_tex, float p_x, float p_y, float p_w, float p_h, const TCanvasMargins& p_margins,
-                        const glm::vec4& p_tint = glm::vec4( 1.0f ) );
+                        const glm::vec4& p_tint = glm::vec4( 1.0f ), float p_borderScale = 1.0f );
 
         void text( const TFont& p_font, std::string_view p_text, float p_x, float p_y, float p_pxSize, const glm::vec4& p_color = glm::vec4( 1.0f ) );
 

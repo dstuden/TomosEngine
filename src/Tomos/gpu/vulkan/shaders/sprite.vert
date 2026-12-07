@@ -51,7 +51,8 @@ void main()
     const float c      = cos( spr.rotation );
     const float s      = sin( spr.rotation );
     const vec2  k      = k_corners[ gl_VertexIndex ];
-    const vec2  corner = vec2( k.x * c - k.y * s, k.x * s + k.y * c ) * spr.size + spr.partOffset;
+    const vec2  q      = k * spr.size;
+    const vec2  corner = vec2( q.x * c - q.y * s, q.x * s + q.y * c ) + spr.partOffset;
 
     vec3       right = vec3( 1.0, 0.0, 0.0 );
     vec3       up    = vec3( 0.0, 1.0, 0.0 );

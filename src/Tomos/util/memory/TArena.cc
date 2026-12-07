@@ -5,6 +5,13 @@
 #include <cstdlib>
 #include <cstring>
 
+#if __has_include( <sanitizer/asan_interface.h> )
+#include <sanitizer/asan_interface.h>
+#else
+#define ASAN_POISON_MEMORY_REGION( addr, size ) ( ( void ) ( addr ), ( void ) ( size ) )
+#define ASAN_UNPOISON_MEMORY_REGION( addr, size ) ( ( void ) ( addr ), ( void ) ( size ) )
+#endif
+
 namespace Tomos
 {
     namespace
@@ -20,15 +27,9 @@ namespace Tomos
 
     TArena::~TArena() { reset(); }
 
-    TArena::TArena( TArena&& p_o ) noexcept
-        : m_chunkSize( p_o.m_chunkSize ),
-          m_chunks( std::move( p_o.m_chunks ) ),
-          m_chunkIndex( p_o.m_chunkIndex ),
-          m_offset( p_o.m_offset ),
-          m_used( p_o.m_used ),
-          m_capacity( p_o.m_capacity ),
-          m_allocCount( p_o.m_allocCount ),
-          m_highWater( p_o.m_highWater )
+    TArena::TArena( TArena&& p_o ) noexcept :
+        m_chunkSize( p_o.m_chunkSize ), m_chunks( std::move( p_o.m_chunks ) ), m_chunkIndex( p_o.m_chunkIndex ), m_offset( p_o.m_offset ), m_used( p_o.m_used ),
+        m_capacity( p_o.m_capacity ), m_allocCount( p_o.m_allocCount ), m_highWater( p_o.m_highWater )
     {
         p_o.m_chunkIndex = 0;
         p_o.m_offset     = 0;
@@ -72,6 +73,7 @@ namespace Tomos
         const size_t chunkBytes = std::max( m_chunkSize, p_need );
         auto*        data       = static_cast<uint8_t*>( std::malloc( chunkBytes ) );
         if ( data == nullptr ) throw std::bad_alloc();
+        ASAN_POISON_MEMORY_REGION( data, chunkBytes );
 
         m_chunks.push_back( TChunk{ data, chunkBytes } );
         m_chunkIndex = m_chunks.size() - 1;
@@ -101,23 +103,26 @@ namespace Tomos
         }
 
         void* ptr = m_chunks[ m_chunkIndex ].m_data + aligned;
-        m_offset  = aligned + p_size;
+        ASAN_UNPOISON_MEMORY_REGION( ptr, p_size );
+        m_offset = aligned + p_size;
         m_used += p_size;
         ++m_allocCount;
         m_highWater = std::max( m_highWater, m_used );
         return ptr;
     }
 
+    void TArena::release( void* p_ptr, size_t p_size ) { ASAN_POISON_MEMORY_REGION( p_ptr, p_size ); }
+
     void TArena::rewind()
     {
-#if TOMOS_DEBUG
-        // Poison bytes handed out this cycle.
         for ( size_t i = 0; i < m_chunks.size() && i <= m_chunkIndex; ++i )
         {
+#if TOMOS_DEBUG && !defined( __SANITIZE_ADDRESS__ )
             const size_t n = ( i == m_chunkIndex ) ? std::min( m_offset, m_chunks[ i ].m_size ) : m_chunks[ i ].m_size;
             std::memset( m_chunks[ i ].m_data, 0xDD, n );
-        }
 #endif
+            ASAN_POISON_MEMORY_REGION( m_chunks[ i ].m_data, m_chunks[ i ].m_size );
+        }
         m_chunkIndex = 0;
         m_offset     = 0;
         m_used       = 0;
@@ -126,7 +131,11 @@ namespace Tomos
 
     void TArena::reset()
     {
-        for ( TChunk& c : m_chunks ) std::free( c.m_data );
+        for ( TChunk& c : m_chunks )
+        {
+            ASAN_UNPOISON_MEMORY_REGION( c.m_data, c.m_size );
+            std::free( c.m_data );
+        }
         m_chunks.clear();
         m_chunkIndex = 0;
         m_offset     = 0;

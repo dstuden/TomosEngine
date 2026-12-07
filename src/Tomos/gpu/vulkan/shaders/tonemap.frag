@@ -1,7 +1,9 @@
 #version 450
 
-// Final pass: exposure -> ACES-fitted curve -> grade in display space -> vignette.
+// Final pass: exposure -> neutral curve (identity below the shoulder) -> grade in sRGB space -> vignette.
 // The swapchain is sRGB, so the result is written back as linear.
+
+#include "common/color.glsl"
 
 layout( set = 0, binding = 0 ) uniform sampler2D tHdr;
 
@@ -20,11 +22,14 @@ layout( push_constant ) uniform Grade
 layout( location = 0 ) in vec2 vUV;
 layout( location = 0 ) out vec4 outColor;
 
-// Narkowicz ACES fit.
-vec3 acesFitted( vec3 p_x )
+const float k_shoulder = 0.8;
+
+vec3 neutralCurve( vec3 p_x )
 {
-    return clamp( ( p_x * ( 2.51 * p_x + 0.03 ) ) / ( p_x * ( 2.43 * p_x + 0.59 ) + 0.14 ), 0.0, 1.0 );
+    const vec3 over = max( p_x - k_shoulder, 0.0 ) / ( 1.0 - k_shoulder );
+    return min( p_x, k_shoulder ) + ( 1.0 - k_shoulder ) * ( 1.0 - exp( -over ) );
 }
+
 
 void main()
 {
@@ -32,10 +37,7 @@ void main()
     const float contrast   = grade.exposureContrastSaturation.y;
     const float saturation = grade.exposureContrastSaturation.z;
 
-    vec3 c = acesFitted( texture( tHdr, vUV ).rgb * exposure );
-
-    // Grade in an approximately perceptual (gamma 2.2) space.
-    c = pow( c, vec3( 1.0 / 2.2 ) );
+    vec3 c = linearToSrgb( neutralCurve( max( texture( tHdr, vUV ).rgb * exposure, 0.0 ) ) );
     c = c * grade.gain.rgb + grade.lift.rgb * ( 1.0 - c );
     c = pow( max( c, 0.0 ), 1.0 / grade.gamma.rgb );
     c = ( c - 0.5 ) * contrast + 0.5;
@@ -46,5 +48,5 @@ void main()
     const float vignette = smoothstep( grade.vignetteShape.x, grade.vignetteShape.x + grade.vignetteShape.y, length( p ) ) * grade.exposureContrastSaturation.w;
     c = mix( c, grade.vignetteColor.rgb, vignette );
 
-    outColor = vec4( pow( clamp( c, 0.0, 1.0 ), vec3( 2.2 ) ), 1.0 );
+    outColor = vec4( srgbToLinear( clamp( c, 0.0, 1.0 ) ), 1.0 );
 }

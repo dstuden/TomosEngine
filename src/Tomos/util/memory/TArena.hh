@@ -39,6 +39,7 @@ namespace Tomos
             return new ( mem ) T( std::forward<Args>( p_args )... );
         }
 
+        void release( void* p_ptr, size_t p_size );
         void rewind();
         void reset();
 
@@ -56,7 +57,7 @@ namespace Tomos
 
         void ensureChunk( size_t p_need );
 
-        size_t              m_chunkSize  = g_kDefaultChunkSize;
+        size_t              m_chunkSize = g_kDefaultChunkSize;
         std::vector<TChunk> m_chunks;
         size_t              m_chunkIndex = 0;
         size_t              m_offset     = 0;

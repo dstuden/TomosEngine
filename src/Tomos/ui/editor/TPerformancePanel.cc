@@ -34,7 +34,7 @@ namespace Tomos
         if ( !p_ctx.m_perfCaptureInitialized )
         {
             p_ctx.m_perfCaptureInitialized = true;
-            p_ctx.m_perfCapture             = true;
+            p_ctx.m_perfCapture            = true;
             profiler.setCaptureEnabled( true );
         }
 
@@ -52,8 +52,8 @@ namespace Tomos
         const TFrameAnalyticsSnapshot& live = TFrameAnalytics::get().last();
         if ( !p_ctx.m_perfFreeze )
         {
-            sFrozen        = live;
-            sSmoothRealMs  = sSmoothRealMs * 0.9f + live.realDtMs * 0.1f;
+            sFrozen       = live;
+            sSmoothRealMs = sSmoothRealMs * 0.9f + live.realDtMs * 0.1f;
         }
 
         const TFrameAnalyticsSnapshot& d         = p_ctx.m_perfFreeze ? sFrozen : live;
@@ -70,8 +70,7 @@ namespace Tomos
                 ImGui::TextDisabled( "No samples (enable Capture)" );
             else
             {
-                for ( const auto& s : d.cpu )
-                    ImGui::Text( "%*s%s  %.3f ms", s.depth * 2, "", s.name != nullptr ? s.name : "?", s.durationMs );
+                for ( const auto& s : d.cpu ) ImGui::Text( "%*s%s  %.3f ms", s.depth * 2, "", s.name != nullptr ? s.name : "?", s.durationMs );
             }
         }
 
@@ -96,8 +95,8 @@ namespace Tomos
         {
             ImGui::Text( "Arena:  %llu B / %llu allocs (peak %llu B)", static_cast<unsigned long long>( d.memory.m_arenaBytes ),
                          static_cast<unsigned long long>( d.memory.m_arenaAllocs ), static_cast<unsigned long long>( d.memory.m_arenaPeakBytes ) );
-            ImGui::Text( "Heap probes: +%llu B / %llu scopes", static_cast<unsigned long long>( d.memory.m_heapProbeBytes ),
-                         static_cast<unsigned long long>( d.memory.m_heapProbeCount ) );
+            ImGui::Text( "Heap probes: %llu allocs / %llu B", static_cast<unsigned long long>( d.memory.m_heapProbeAllocs ),
+                         static_cast<unsigned long long>( d.memory.m_heapProbeBytes ) );
         }
 
         if ( ImGui::CollapsingHeader( "Scene", ImGuiTreeNodeFlags_DefaultOpen ) )

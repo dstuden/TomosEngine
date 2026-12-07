@@ -44,6 +44,8 @@ namespace Tomos
         bool        m_visible = true;
         bool        m_lit     = false;
 
+        TOMOS_ANN( Reflect::Skip{} ) glm::vec4 m_tint { 1.0f };
+
         TBillboardMode m_mode = TBillboardMode::Cylindrical;
 
         TOMOS_ANN( Reflect::Skip{} ) TStringMap<TRigPartSkin> m_skins;

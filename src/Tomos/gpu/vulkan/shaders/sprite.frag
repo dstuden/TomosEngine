@@ -20,7 +20,6 @@ layout( location = 7 ) flat in uint vLit;
 layout( location = 0 ) out vec4 outColor;
 
 const float k_blendDiscard = 1.0 / 255.0;
-const float k_spriteRough  = 1.0;
 
 void main()
 {
@@ -39,6 +38,6 @@ void main()
     else if ( texel.a < vAlphaCutoff )
         discard;
 
-    const vec3 color = vLit != 0u ? shadeSurface( texel.rgb, 0.0, k_spriteRough, vNormal, vec3( 0.0 ), vWorldPos, vViewZ ) : texel.rgb;
+    const vec3 color = vLit != 0u ? shadeReceived( texel.rgb, vNormal, vWorldPos, vViewZ ) : texel.rgb;
     outColor         = vec4( color, texel.a );
 }
